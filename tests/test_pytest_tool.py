@@ -54,7 +54,7 @@ def test_running_a_real_project(tmp_path):
 
 def test_the_tests_see_the_variables_of_an_op_hook(tmp_path, monkeypatch):
     added = {"VIS_HOOK_PROBE": "from-hook"}
-    monkeypatch.setattr(vis, "call_env", lambda: added, raising=False)
+    monkeypatch.setattr(vis.ctx.env, "call", lambda: added)
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '0'\n")
     (tmp_path / "test_env.py").write_text(
         "import os\n\n\ndef test_env():\n"

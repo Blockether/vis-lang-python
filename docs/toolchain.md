@@ -37,7 +37,7 @@ When a broken `.venv` stops pytest or the REPL, the error names both fixes.
   not count. A `[tool.uv]` table alone makes a uv project only when there is no `requirements.txt`.
 - The installer is the uv that Vis ships. Vis says where it is, so `vis-agent` does not need to be on
   `PATH`: Vis can be a native binary in a container. A `uv` on `PATH` is used only when the process
-  has no Vis, or on a Vis host without `vis.python_runtime` and without `vis-agent` on `PATH`.
+  has no Vis, or on a Vis host without `vis.python.runtime` and without `vis-agent` on `PATH`.
 - When uv makes the `.venv` of a `pyproject.toml` project, it also writes a `uv.lock`. Packages that
   you installed by hand stay.
 - A REPL in a virtualenv has that environment's `bin` directory first on `PATH`, and `VIRTUAL_ENV`

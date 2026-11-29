@@ -23,7 +23,7 @@ def _bind(
     setattr(
         PythonTools,
         name,
-        vis.method(
+        vis.extension.method(
             tag=tag,
             activity=presentation.activity(
                 label, build, show_start=show_start, describe=describe
@@ -127,18 +127,18 @@ GRANTS = [
 ]
 
 
-vis.register_extension(
+vis.extension.register(
     vis.Extension(
         name="vis-lang-python",
         description="Python tools: ruff formatting and lint, pytest runs and a managed project REPL.",
-        version="1.20.1",
+        version="1.20.2",
         alias="py",
         symbols=[
             vis.Symbol(
                 PythonTools(
-                    workspace_root=vis.workspace_root,
-                    python_environment=vis.python_environment,
-                    dependency_sync=getattr(vis, "python_dependency_sync", None),
+                    workspace_root=vis.ctx.workspace.root,
+                    python_environment=vis.python.environment,
+                    dependency_sync=vis.python.dependency_sync,
                 ),
                 name="py",
             )

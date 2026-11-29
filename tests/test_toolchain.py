@@ -39,7 +39,7 @@ def test_the_program_that_starts_vis_is_granted_off_path(tmp_path, monkeypatch):
     named = types.SimpleNamespace(
         launcher=(str(program), "-Duser.home=/home/x"), shared_packages=tmp_path
     )
-    monkeypatch.setattr(vis, "python_runtime", lambda: named, raising=False)
+    monkeypatch.setattr(vis.python, "runtime", lambda: named)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
     assert toolchain.toolchain_paths() == toolchain.grantable(
         [str(program), os.path.realpath(program)]
@@ -74,7 +74,7 @@ def _declared(monkeypatch):
     """The keyword arguments the entrypoint gives `vis.Extension`."""
     registered = []
     monkeypatch.setattr(vis, "Extension", lambda **declaration: declaration)
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     runpy.run_path(str(ENTRYPOINT))
     return registered[0]
 

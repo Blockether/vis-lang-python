@@ -99,17 +99,13 @@ def test_a_start_gives_the_interpreter_the_variables_of_an_op_hook(
     project, monkeypatch
 ):
     tools, cwd = project
-    monkeypatch.setattr(
-        vis, "call_env", lambda: {"VIS_HOOK_PROBE": "on"}, raising=False
-    )
+    monkeypatch.setattr(vis.ctx.env, "call", lambda: {"VIS_HOOK_PROBE": "on"})
     tools.repl_start(cwd=cwd)
     seen = tools.repl_eval("import os\nos.environ.get('VIS_HOOK_PROBE')", cwd=cwd)
     assert seen.value == "'on'"
     assert tools.repl_start(cwd=cwd).detail == "already running"
     # A REPL IS its environment: another value is refused by name, never shown.
-    monkeypatch.setattr(
-        vis, "call_env", lambda: {"VIS_HOOK_PROBE": "off"}, raising=False
-    )
+    monkeypatch.setattr(vis.ctx.env, "call", lambda: {"VIS_HOOK_PROBE": "off"})
     with pytest.raises(
         RuntimeError, match="different env \\(VIS_HOOK_PROBE\\)"
     ) as refused:
@@ -392,7 +388,7 @@ def test_a_shared_environment_without_vis_agent_names_the_fix(tmp_path, monkeypa
 def test_a_machine_without_python_runs_the_python_of_vis(tmp_path, monkeypatch):
     launcher = ("/opt/vis/vis-agent",)
     named = types.SimpleNamespace(launcher=launcher, shared_packages=tmp_path)
-    monkeypatch.setattr(vis, "python_runtime", lambda: named, raising=False)
+    monkeypatch.setattr(vis.python, "runtime", lambda: named)
     monkeypatch.setattr(repl.shutil, "which", lambda name: None)
     assert repl.detect_command(str(tmp_path)) == [*launcher, "python", "--shared"]
     monkeypatch.setattr(repl.shutil, "which", lambda name: f"/bin/{name}")
@@ -406,7 +402,7 @@ def test_the_launcher_that_vis_names_is_used_off_path(tmp_path, monkeypatch):
     named = types.SimpleNamespace(
         launcher=launcher, shared_packages=tmp_path / "packages"
     )
-    monkeypatch.setattr(vis, "python_runtime", lambda: named, raising=False)
+    monkeypatch.setattr(vis.python, "runtime", lambda: named)
     monkeypatch.setattr(repl.shutil, "which", lambda name: None)
     shared = repl.detect_command(str(tmp_path), shared=True)
     assert shared == [*launcher, "python", "--shared"]

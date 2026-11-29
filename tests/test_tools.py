@@ -248,8 +248,8 @@ def test_entrypoint_binds_the_live_sdk_workspace_root(tmp_path, monkeypatch):
         (root / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '0'\n")
     current = {"root": roots[0]}
     registered = []
-    monkeypatch.setattr(vis, "workspace_root", lambda: current["root"])
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.ctx.workspace, "root", lambda: current["root"])
+    monkeypatch.setattr(vis.extension, "register", registered.append)
 
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     assert len(registered) == 1
@@ -261,7 +261,7 @@ def test_entrypoint_binds_the_live_sdk_workspace_root(tmp_path, monkeypatch):
 
 def _entrypoint_tags(monkeypatch):
     registered = []
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     members = registered[0].symbols[0].contract["members"]
     return {member["name"].rsplit(".", 1)[-1]: member["tag"] for member in members}
@@ -269,21 +269,21 @@ def _entrypoint_tags(monkeypatch):
 
 def _older_host(monkeypatch):
     """Stand in for a Vis host that knows only observation and mutation tags."""
-    method = vis.method
+    method = vis.extension.method
 
     def older(fn=None, *, tag="observation", **options):
         if tag not in ("observation", "mutation"):
             raise ValueError(
-                f"vis.method tag must be observation or mutation, got {tag!r}"
+                f"vis.extension.method tag must be observation or mutation, got {tag!r}"
             )
         return method(fn, tag=tag, **options)
 
-    monkeypatch.setattr(vis, "method", older)
+    monkeypatch.setattr(vis.extension, "method", older)
 
 
 def _knows_verification():
     try:
-        vis.method(tag="verification")
+        vis.extension.method(tag="verification")
     except ValueError:
         return False
     return True
@@ -300,7 +300,7 @@ def test_lint_and_test_runs_report_as_checks(monkeypatch):
 
 def test_syntax_checks_are_private_hooks(monkeypatch):
     registered = []
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     extension = registered[0]
     assert [(tuple(hook.ops), hook.phase) for hook in extension.op_hooks] == [
@@ -343,7 +343,7 @@ def test_code_ruff_cannot_format_is_shown_as_given(tmp_path, monkeypatch):
 
 def test_every_tool_owns_an_activity_and_an_evaluation_shows_its_code(monkeypatch):
     registered = []
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     members = registered[0].symbols[0].contract["members"]
     for name in (member["name"].rsplit(".", 1)[-1] for member in members):

@@ -77,9 +77,9 @@ def test_sources_are_checked_locally_without_starting_a_process(monkeypatch, tmp
 @pytest.fixture
 def extension(compiler, monkeypatch, tmp_path):
     registered = []
-    monkeypatch.setattr(vis, "workspace_root", lambda: tmp_path)
+    monkeypatch.setattr(vis.ctx.workspace, "root", lambda: tmp_path)
     monkeypatch.setattr(vis, "state", {})
-    monkeypatch.setattr(vis, "register_extension", registered.append)
+    monkeypatch.setattr(vis.extension, "register", registered.append)
     runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     return registered[0]
 
