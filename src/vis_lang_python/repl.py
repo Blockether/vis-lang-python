@@ -479,7 +479,7 @@ class _Repl:
         """How much the child has printed to its log so far. Progress output
         makes it grow, also when a spinner redraws the same line."""
         try:
-            return self.live.shell.logs(-1).get("next_offset")
+            return self.live.shell.logs(lines=1).get("next_offset")
         except Exception:
             return None
 
@@ -726,7 +726,12 @@ def _kept(cwd: str) -> _Repl | None:
     except ValueError:
         return None
     cmd = next((c for c in candidates if words[: len(c) + 1] == ["exec", *c]), None)
-    if cmd is None or os.path.realpath(cwd) != os.path.realpath(shell.cwd):
+    shell_cwd = shell.cwd
+    if (
+        cmd is None
+        or shell_cwd is None
+        or os.path.realpath(cwd) != os.path.realpath(shell_cwd)
+    ):
         return None
     place = _kept_directory(command)
     if not place or not os.path.isfile(os.path.join(place, "driver.py")):

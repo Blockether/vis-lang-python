@@ -1,5 +1,6 @@
 """Counts and failures are read from the report pytest writes, not its output."""
 
+import shlex
 import shutil
 import subprocess
 import sys
@@ -47,7 +48,9 @@ def installed_pytest(tmp_path):
     """The example project selects an interpreter that has pytest."""
     bin_dir = tmp_path / ".venv/bin"
     bin_dir.mkdir(parents=True)
-    (bin_dir / "python").symlink_to(sys.executable)
+    runner = bin_dir / "python"
+    runner.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+    runner.chmod(0o755)
 
 
 def test_running_a_real_project(tmp_path):
