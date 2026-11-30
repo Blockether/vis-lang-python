@@ -299,7 +299,7 @@ class PythonTools:
         pytest of the Vis shared packages, and the output says so. Raises
         ToolMissing when the project has no pytest and ToolTimeout when the run
         outlives timeout_s. The tests get the variables that a `before` op hook on
-        `py.run_tests` adds with `vis.hook.env`.
+        `py.run_tests` adds with `hooks.env`.
         """
         paths = string_list(paths)
         return pytest_tool.run(
@@ -342,7 +342,7 @@ class PythonTools:
         REPL is never replaced, because its globals are the work: with
         upgrade=True it is refused, so stop it first. The interpreter
         gets the variables that a `before` op hook on `py.repl_start` adds with
-        `vis.hook.env`; a live REPL that runs with other variables is refused. Raises
+        `hooks.env`; a live REPL that runs with other variables is refused. Raises
         RuntimeError when the interpreter fails its startup handshake, or when the
         installation fails and no environment exists.
         """

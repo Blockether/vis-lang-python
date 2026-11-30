@@ -716,7 +716,7 @@ def _kept(cwd: str) -> _Repl | None:
         shell = attach_shell(sid)
     except Exception:
         return None
-    if str(shell.status) != "running":
+    if shell.poll() is not None:
         return None
     command = str(shell.command or "")
     placed, inputs = _kept_start(command)

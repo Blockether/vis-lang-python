@@ -96,7 +96,9 @@ def run(
     """
     if max_failures < 0:
         raise ValueError("max_failures must be 0 or more")
-    with tempfile.TemporaryDirectory() as workspace:
+    with tempfile.TemporaryDirectory(
+        dir=process.call_env().get("VIS_SESSION_TMPDIR")
+    ) as workspace:
         report = Path(workspace) / "report.xml"
         python = detect_command(str(root), shared=shared, can_sync=can_sync)
         runner = ["-m", "coverage", "run", "--branch"] if coverage else []

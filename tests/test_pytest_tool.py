@@ -2,11 +2,12 @@
 
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import blockether.vis.extension as vis
 import pytest
+from blockether import vis
 
 from vis_lang_python import pytest_tool
 
@@ -41,6 +42,14 @@ def test_a_report_that_is_not_xml_is_refused():
         pytest_tool.result_of("not xml at all")
 
 
+@pytest.fixture(autouse=True)
+def installed_pytest(tmp_path):
+    """The example project selects an interpreter that has pytest."""
+    bin_dir = tmp_path / ".venv/bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "python").symlink_to(sys.executable)
+
+
 def test_running_a_real_project(tmp_path):
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '0'\n")
     (tmp_path / "test_math.py").write_text(
@@ -54,7 +63,7 @@ def test_running_a_real_project(tmp_path):
 
 def test_the_tests_see_the_variables_of_an_op_hook(tmp_path, monkeypatch):
     added = {"VIS_HOOK_PROBE": "from-hook"}
-    monkeypatch.setattr(vis.ctx.env, "call", lambda: added)
+    monkeypatch.setattr(vis.context, "call_env", lambda: added)
     (tmp_path / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '0'\n")
     (tmp_path / "test_env.py").write_text(
         "import os\n\n\ndef test_env():\n"
@@ -142,6 +151,7 @@ def test_nested_classes_name_a_failure_and_a_missing_line_stays_unknown():
 def test_a_sealed_project_without_pytest_borrows_it_and_keeps_its_packages(
     tmp_path, monkeypatch
 ):
+    shutil.rmtree(tmp_path / ".venv")
     system = shutil.which("python3")
     supported = "import sys; sys.exit(sys.version_info < (3, 10))"
     if not system or subprocess.run([system, "-c", supported]).returncode:

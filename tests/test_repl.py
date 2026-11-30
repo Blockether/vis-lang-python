@@ -7,9 +7,8 @@ import threading
 import time
 import types
 
-import blockether.vis.extension as vis
 import pytest
-from vis_lang_interface.process import attach_shell
+from blockether import vis
 
 from vis_lang_python import environment, repl
 from vis_lang_python.tools import PythonTools
@@ -99,13 +98,13 @@ def test_a_start_gives_the_interpreter_the_variables_of_an_op_hook(
     project, monkeypatch
 ):
     tools, cwd = project
-    monkeypatch.setattr(vis.ctx.env, "call", lambda: {"VIS_HOOK_PROBE": "on"})
+    monkeypatch.setattr(vis.context, "call_env", lambda: {"VIS_HOOK_PROBE": "on"})
     tools.repl_start(cwd=cwd)
     seen = tools.repl_eval("import os\nos.environ.get('VIS_HOOK_PROBE')", cwd=cwd)
     assert seen.value == "'on'"
     assert tools.repl_start(cwd=cwd).detail == "already running"
     # A REPL IS its environment: another value is refused by name, never shown.
-    monkeypatch.setattr(vis.ctx.env, "call", lambda: {"VIS_HOOK_PROBE": "off"})
+    monkeypatch.setattr(vis.context, "call_env", lambda: {"VIS_HOOK_PROBE": "off"})
     with pytest.raises(
         RuntimeError, match="different env \\(VIS_HOOK_PROBE\\)"
     ) as refused:
@@ -341,8 +340,8 @@ def test_a_kept_repl_without_its_rendezvous_is_replaced(project, monkeypatch):
     tools, cwd = project
     first = repl.start({"cwd": cwd})
     repl.detach_all()
-    kept = attach_shell(repl.shell_id(cwd))
-    held = next(w for w in shlex.split(kept["command"]) if w.startswith("3<>"))
+    kept = repl.attach_shell(repl.shell_id(cwd))
+    held = next(w for w in shlex.split(kept.command) if w.startswith("3<>"))
     shutil.rmtree(os.path.dirname(held[3:]))
     meetings = []
     real_start = repl.runtime.start

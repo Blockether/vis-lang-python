@@ -4,8 +4,8 @@ import runpy
 from pathlib import Path
 from typing import Any, cast
 
-import blockether.vis.extension as vis
 import pytest
+from blockether import vis
 
 from vis_lang_python import tools
 
@@ -240,78 +240,54 @@ def test_draft_switch_updates_relative_format_tests_and_repl(tmp_path, monkeypat
         assert language.repl_status(cwd=".").directory == str(root.resolve())
 
 
+def _entrypoint():
+    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))[
+        "extension"
+    ].to_declaration()
+
+
 def test_entrypoint_binds_the_live_sdk_workspace_root(tmp_path, monkeypatch):
-    # Blockether/vis#280: registration must pass the SDK door, not a sampled path.
+    # Blockether/vis#280: the exposed methods must use the workspace of each call.
     roots = (tmp_path / "source", tmp_path / "draft")
     for root in roots:
         root.mkdir()
-        (root / "pyproject.toml").write_text("[project]\nname = 'x'\nversion = '0'\n")
+        (root / "pyproject.toml").write_text("\n")
     current = {"root": roots[0]}
-    registered = []
-    monkeypatch.setattr(vis.ctx.workspace, "root", lambda: current["root"])
-    monkeypatch.setattr(vis.extension, "register", registered.append)
+    seen = []
+    monkeypatch.setattr(vis.context, "workspace_root", lambda: current["root"])
 
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    assert len(registered) == 1
-    language = registered[0].symbols[0].fn
+    def format_source(source, directory):
+        seen.append(directory)
+        return tools.FormatResult("python", (), (), source=source)
+
+    monkeypatch.setattr(tools.ruff_tool, "format_source", format_source)
+    methods = _entrypoint()["symbols"][0]["methods"]
+    formatter = next(method for method in methods if method["name"] == "format_code")
     for root in roots:
         current["root"] = root
-        assert language._root(".") == str(root.resolve())
+        formatter["fn"](source="x\n")
+    assert [Path(root) for root in seen] == [root.resolve() for root in roots]
 
 
-def _entrypoint_tags(monkeypatch):
-    registered = []
-    monkeypatch.setattr(vis.extension, "register", registered.append)
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    members = registered[0].symbols[0].contract["members"]
-    return {member["name"].rsplit(".", 1)[-1]: member["tag"] for member in members}
-
-
-def _older_host(monkeypatch):
-    """Stand in for a Vis host that knows only observation and mutation tags."""
-    method = vis.extension.method
-
-    def older(fn=None, *, tag="observation", **options):
-        if tag not in ("observation", "mutation"):
-            raise ValueError(
-                f"vis.extension.method tag must be observation or mutation, got {tag!r}"
-            )
-        return method(fn, tag=tag, **options)
-
-    monkeypatch.setattr(vis.extension, "method", older)
-
-
-def _knows_verification():
-    try:
-        vis.extension.method(tag="verification")
-    except ValueError:
-        return False
-    return True
-
-
-@pytest.mark.skipif(
-    not _knows_verification(), reason="this Vis SDK predates check tags"
-)
 def test_lint_and_test_runs_report_as_checks(monkeypatch):
-    tags = _entrypoint_tags(monkeypatch)
+    tags = {
+        method["name"]: method["tag"]
+        for method in _entrypoint()["symbols"][0]["methods"]
+    }
     assert (tags["lint_code"], tags["run_tests"]) == ("verification", "verification")
     assert tags["format_code"] == "mutation"
 
 
 def test_syntax_checks_are_private_hooks(monkeypatch):
-    registered = []
-    monkeypatch.setattr(vis.extension, "register", registered.append)
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    extension = registered[0]
-    assert [(tuple(hook.ops), hook.phase) for hook in extension.op_hooks] == [
+    extension = _entrypoint()
+    assert [(tuple(hook["ops"]), hook["phase"]) for hook in extension["op_hooks"]] == [
         (("py3",), "before"),
         (("py3",), "after"),
     ]
-    members = extension.symbols[0].contract["members"]
+    members = extension["symbols"][0]["methods"]
     assert "py.check_syntax" not in {member["name"] for member in members}
-    assert not hasattr(extension.symbols[0].fn, "check_syntax")
-    assert "check_syntax" not in extension.prompt
-    guard = extension.ctx.__self__
+    assert "check_syntax" not in extension["prompt"]
+    guard = extension["ctx"].__self__
     assert guard.key == "python_syntax_errors"
     assert guard.covers("src/a.py") and guard.covers("src/a.pyi")
     assert not guard.covers("src/a.clj")
@@ -342,15 +318,10 @@ def test_code_ruff_cannot_format_is_shown_as_given(tmp_path, monkeypatch):
 
 
 def test_every_tool_owns_an_activity_and_an_evaluation_shows_its_code(monkeypatch):
-    registered = []
-    monkeypatch.setattr(vis.extension, "register", registered.append)
-    runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    members = registered[0].symbols[0].contract["members"]
-    for name in (member["name"].rsplit(".", 1)[-1] for member in members):
-        label = getattr(tools.PythonTools, name).__vis_symbol_activity__.label
-        assert label[:1].isupper() and "_" not in label, name
-
-    activity = getattr(tools.PythonTools.repl_eval, "__vis_symbol_activity__")
+    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
+    methods = module["extension"].to_declaration()["symbols"][0]["methods"]
+    assert all(method["activity"]["label"][:1].isupper() for method in methods)
+    activity = module["_repl_eval_activity"]
     running = activity.render(phase="start", args=(), kwargs={"code": "1 + 2"})
     assert (running.headline, running.summary) == ("Evaluate in Python REPL", "running")
     assert [

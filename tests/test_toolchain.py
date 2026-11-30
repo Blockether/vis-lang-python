@@ -5,7 +5,7 @@ import runpy
 import types
 from pathlib import Path
 
-import blockether.vis.extension as vis
+from blockether import vis
 
 from vis_lang_python import toolchain
 
@@ -70,13 +70,10 @@ def test_a_grant_the_host_would_refuse_is_left_out(tmp_path, monkeypatch):
     ) == (str(tool),)
 
 
-def _declared(monkeypatch):
-    """The keyword arguments the entrypoint gives `vis.Extension`."""
-    registered = []
-    monkeypatch.setattr(vis, "Extension", lambda **declaration: declaration)
-    monkeypatch.setattr(vis.extension, "register", registered.append)
-    runpy.run_path(str(ENTRYPOINT))
-    return registered[0]
+def _declared():
+    """Compile the declaration that the host reads."""
+    namespace = runpy.run_path(str(ENTRYPOINT))
+    return namespace["extension"].to_declaration()
 
 
 def test_the_toolchain_is_read_only_and_the_caches_are_writable(tmp_path, monkeypatch):
@@ -87,8 +84,8 @@ def test_the_toolchain_is_read_only_and_the_caches_are_writable(tmp_path, monkey
     monkeypatch.setenv("POETRY_CACHE_DIR", str(tmp_path / "poetry"))
     monkeypatch.setenv("PIP_CACHE_DIR", str(tmp_path / "pip"))
     monkeypatch.setenv("VIS_LANG_PYTHON_CACHE", str(tmp_path / "stamps"))
-    grants = _declared(monkeypatch)["grants"]
-    assert [(str(grant.path), grant.mode) for grant in grants] == [
+    grants = _declared()["grants"]
+    assert [(str(grant["path"]), grant["mode"]) for grant in grants] == [
         (str(tool), "read"),
         (str(tmp_path / "uv-cache"), "read_write"),
         (str(tmp_path / "pythons"), "read_write"),
@@ -96,4 +93,4 @@ def test_the_toolchain_is_read_only_and_the_caches_are_writable(tmp_path, monkey
         (str(tmp_path / "pip"), "read_write"),
         (str(tmp_path / "stamps"), "read_write"),
     ]
-    assert all(grant.reason for grant in grants)
+    assert all(grant["reason"] for grant in grants)
