@@ -278,8 +278,8 @@ def _watch_idle(limit):
         with _activity_gate:
             if _activity['serving'] or time.monotonic() - _activity['since'] < limit:
                 continue
-        os.write(2, ('vis-lang-python: no request for %g s, so the REPL ends\n' % limit).encode())
-        os._exit(0)
+            os.write(2, ('vis-lang-python: no request for %g s, so the REPL ends\n' % limit).encode())
+            os._exit(0)
 
 
 def _main():
