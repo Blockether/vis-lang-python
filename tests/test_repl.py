@@ -3,6 +3,8 @@
 import os
 import shlex
 import shutil
+import subprocess
+import sys
 import threading
 import time
 import types
@@ -462,3 +464,48 @@ def test_a_start_survives_refused_host_calls_on_its_ping_thread(project, monkeyp
     answer = tools.repl_start(cwd=cwd)
     assert answer.is_running is True, answer
     assert tools.repl_eval("1 + 1", cwd=cwd).value == "2"
+
+
+def _idle_driver(tmp_path, limit):
+    driver = tmp_path / "driver.py"
+    driver.write_text(repl.DRIVER, encoding="utf-8")
+    env = {**os.environ, "VIS_LANG_IDLE_S": str(limit)}
+    return subprocess.Popen(
+        [sys.executable, str(driver)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+        text=True,
+    )
+
+
+# A kept REPL that nobody called held its interpreter until the session ended.
+def test_an_idle_repl_ends_itself(tmp_path):
+    driver = _idle_driver(tmp_path, 0.3)
+    try:
+        assert driver.wait(timeout=10) == 0
+        assert "no request" in driver.stderr.read()
+    finally:
+        driver.kill()
+
+
+def test_a_running_eval_keeps_the_repl_alive(tmp_path):
+    driver = _idle_driver(tmp_path, 0.3)
+    try:
+        driver.stdin.write('{"id": "a", "code": "import time; time.sleep(1.5); 7"}\n')
+        driver.stdin.flush()
+        answer = driver.stdout.readline()
+        assert '"value": "7"' in answer
+        assert driver.wait(timeout=10) == 0
+    finally:
+        driver.kill()
+
+
+def test_no_idle_limit_keeps_the_repl(tmp_path):
+    driver = _idle_driver(tmp_path, 0)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            driver.wait(timeout=1)
+    finally:
+        driver.kill()

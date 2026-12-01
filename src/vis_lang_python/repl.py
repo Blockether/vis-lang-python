@@ -13,7 +13,7 @@ There is one runtime per project directory. This extension owns it, and the
 workspace jail confines it like everything else that a language tool starts.
 The runtime holds its own channels open and runs under a shell id, so it
 outlives a sandbox restart: the next Python process attaches to it, with its
-globals. Only `stop` and the end of the session end it.
+globals. `stop`, the end of the session and 15 minutes with no request end it.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ from vis_lang_python import environment
 from vis_lang_python.environment import is_uv_marked as _is_uv_project
 from vis_lang_python.environment import venv_python as _venv_python
 
-DRIVER = r"""import sys, os, json, io, ast, signal, threading, contextlib, pprint, traceback
+DRIVER = r"""import sys, os, json, io, ast, signal, threading, contextlib, pprint, traceback, time
 
 _G = {'__name__': '__vis_repl__'}
 
@@ -252,13 +252,50 @@ def _serve(line):
     _answer(res)
 
 
+# The REPL ends itself after VIS_LANG_IDLE_S seconds (default 900, 0 = never)
+# without a request, but never while a request runs. A kept REPL outlives the
+# Python process that started it, so nobody else can end it.
+_activity = {'serving': False, 'since': time.monotonic()}
+_activity_gate = threading.Lock()
+
+
+def _idle_limit():
+    try:
+        return max(0.0, float(os.environ.get('VIS_LANG_IDLE_S') or 900))
+    except ValueError:
+        return 900.0
+
+
+def _mark(serving):
+    with _activity_gate:
+        _activity['serving'] = serving
+        _activity['since'] = time.monotonic()
+
+
+def _watch_idle(limit):
+    while True:
+        time.sleep(min(60.0, max(0.05, limit / 10)))
+        with _activity_gate:
+            if _activity['serving'] or time.monotonic() - _activity['since'] < limit:
+                continue
+        os.write(2, ('vis-lang-python: no request for %g s, so the REPL ends\n' % limit).encode())
+        os._exit(0)
+
+
 def _main():
+    limit = _idle_limit()
+    if limit > 0:
+        threading.Thread(target=_watch_idle, args=(limit,), name='vis-repl-idle',
+                         daemon=True).start()
     for line in _REQUESTS:
+        _mark(True)
         try:
             _serve(line)
         except KeyboardInterrupt:
             # A late interrupt for an eval that already ended. The REPL lives on.
             pass
+        finally:
+            _mark(False)
 
 
 _main()

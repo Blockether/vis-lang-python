@@ -5,7 +5,7 @@ Python formatting, lint, tests and REPL for Vis.
 ## Invariants
 
 - Only `extension.py` mentions Vis. No JVM, local parser or tree-sitter.
-- Keep one REPL per project across sandbox restarts (`test_repl.py`); never replace a live REPL. It ends only on `stop` or session end.
+- Keep one REPL per project across sandbox restarts (`test_repl.py`); never replace a live REPL. It ends on `stop`, at session end, or after `VIS_LANG_IDLE_S` seconds with no request (`test_repl.py`).
 
 ## Decide
 
