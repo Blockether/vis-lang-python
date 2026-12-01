@@ -9,10 +9,10 @@ and a managed project REPL. Tests and the REPL use your project's interpreter.
 vis-agent extension install blockether/vis-lang-python --global --trust
 ```
 
-Use Vis 0.2.53 or later for toolchain grants. Install pytest in each project you test. The
-extension supplies Ruff when neither the project environment nor `PATH` has it.
+Use Vis 0.8.0 or later. Install pytest in each project you test. The extension supplies Ruff
+when neither the project environment nor `PATH` has it.
 
-## Use
+## Use in `py3`
 
 | Tool | Purpose |
 | --- | --- |
@@ -24,13 +24,26 @@ extension supplies Ruff when neither the project environment nor `PATH` has it.
 | `py.repl_eval` | Evaluate Python in the active REPL. Variables stay available between calls. |
 | `py.repl_stop` | Stop the project's REPL. |
 
+In a Vis session, run this in `py3`:
+
 ```python
-py.run_tests(["tests"], coverage=True)
+await py.run_tests(["tests"], coverage=True)
 ```
 
 Edit hooks check Python files and repair structural errors when safe. See the
 [Python toolchain reference](docs/toolchain.md) for dependency installation, REPL behavior and
 syntax checks. Results follow the [language contract](https://github.com/Blockether/vis-lang-interface).
+
+## From your code
+
+In a synchronous Vis extension callback, lint a Python snippet and use the diagnostics:
+
+```python
+from blockether import vis
+
+result = vis.tools.py.lint_code(source="import os\n")
+print(result.diagnostics)
+```
 
 ## Configuration
 
