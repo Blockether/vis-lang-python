@@ -1,10 +1,19 @@
-# vis-lang-python
+# vis-lang-python guidance
 
-Python only: ruff, pytest and a managed interpreter. No JVM, no parser of our own, no tree-sitter.
+Python formatting, lint, tests and REPL for Vis.
 
-- `src/vis_lang_python/` is ordinary Python. Only `extension.py` mentions Vis.
-- Return the contract types from `vis-lang-interface`. Do not make a second result shape: extend the contract there and bump both versions together.
-- Run the project's own tools: its ruff, its pytest and its interpreter. A fallback to the bundled ruff is fine. Never run a project's tests silently with this extension's interpreter.
-- Give every exported method an explicit Activity presentation with a capitalized English label.
-- `repl.py` owns one child process for each project directory. The child runs under a shell id and holds its own channels open, so it outlives a sandbox restart; the next Python process attaches to it. Only `stop` and the end of the session end it. Never replace a live REPL, because its globals are the user's work.
-- Format and lint with ruff. Run tests with `vis-agent python -m pytest tests -q`.
+## Invariants
+
+- Only `extension.py` mentions Vis. No JVM, local parser or tree-sitter.
+- Keep one REPL per project across sandbox restarts (`test_repl.py`); never replace a live REPL. It ends only on `stop` or session end.
+
+## Decide
+
+- Change a result shape -> extend `vis-lang-interface`; do not add a local shape. Bump both versions.
+- Run a tool -> use project ruff, pytest and Python; bundled ruff can be a fallback. Never silently test with extension Python (`test_pytest_tool.py`).
+- Export a method -> set an explicit Activity presentation with a capitalized English label.
+
+## Commands
+
+- Format and lint -> ruff.
+- Test -> `vis-agent python -m pytest tests -q`.
