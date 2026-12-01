@@ -1,7 +1,7 @@
 """Vis entrypoint. The tools themselves live in vis_lang_python."""
 
 from blockether import vis
-from vis_lang_interface import presentation, prompt
+from vis_lang_interface import presentation
 from vis_lang_interface.syntax import SyntaxGuard
 
 from vis_lang_python.caches import cache_paths, sync_stamps
@@ -85,27 +85,14 @@ _repl_eval_activity = presentation.activity(
 extension.method(tag="mutation", activity=_repl_eval_activity)(PythonTools.repl_eval)
 
 
-PROMPT = prompt.routing(
-    "Python",
-    "py",
-    (
-        "format_code",
-        "lint_code",
-        "run_tests",
-        "repl_start",
-        "repl_status",
-        "repl_eval",
-        "repl_stop",
-    ),
-    notes=(
-        "`py.repl_start` first installs the project's dependencies, so the REPL sees the"
-        " project's packages; the sandbox block does not. Its `detail` reports a failed"
-        " installation. `py.repl_eval` needs the REPL started first.",
-        "`py.run_tests` runs pytest with the same interpreter and needs no REPL;"
-        " `coverage=True` adds each file's gaps. `py.format_code` and `py.lint_code` run ruff.",
-    ),
-    tools=PythonTools,
-)
+PROMPT = """Python tools, not shell (signatures: doc(name)):
+- Format -> py.format_code
+- Lint -> py.lint_code
+- Test without REPL -> py.run_tests (coverage=True: gaps per file)
+- Start with project dependencies -> py.repl_start (install failures in detail)
+- Find a live REPL -> py.repl_status (it persists between calls)
+- Evaluate with project packages -> py.repl_eval after start (not sandbox Python)
+- End REPL -> py.repl_stop"""
 
 GUARD = SyntaxGuard(
     "python", SYNTAX_SUFFIXES, _check_syntax, repair=repair_source, background=True
