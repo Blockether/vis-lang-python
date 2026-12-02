@@ -21,11 +21,11 @@ def local_sdk(monkeypatch):
 
     def start(command, *, allow_read_write=(), **options):
         with backend.bind(session_id="tests"):
-            return vis.Shell(command, **options)
+            return process.bash_entity()(command, **options)
 
     def attach(shell_id):
         with backend.bind(session_id="tests"):
-            return vis.Shell.attach(shell_id)
+            return process.bash_entity().attach(shell_id)
 
     monkeypatch.setattr(process, "shell_call", start)
     monkeypatch.setattr(process, "attach_shell", attach)
