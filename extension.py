@@ -12,7 +12,7 @@ from vis_lang_python.tools import SYNTAX_SUFFIXES, PythonTools, _check_syntax
 extension = vis.Extension(
     name="vis-lang-python",
     description="Python tools: ruff formatting and lint, pytest runs and a managed project REPL.",
-    version="2.0.0",
+    version="2.0.1",
     alias="py",
 )
 
