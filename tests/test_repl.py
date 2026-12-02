@@ -343,6 +343,7 @@ def test_a_kept_repl_without_its_rendezvous_is_replaced(project, monkeypatch):
     first = repl.start({"cwd": cwd})
     repl.detach_all()
     kept = repl.attach_shell(repl.shell_id(cwd))
+    assert kept.command is not None
     held = next(w for w in shlex.split(kept.command) if w.startswith("3<>"))
     shutil.rmtree(os.path.dirname(held[3:]))
     meetings = []
@@ -470,7 +471,7 @@ def _idle_driver(tmp_path, limit):
     driver = tmp_path / "driver.py"
     driver.write_text(repl.DRIVER, encoding="utf-8")
     env = {**os.environ, "VIS_LANG_IDLE_S": str(limit)}
-    return subprocess.Popen(
+    process = subprocess.Popen(
         [sys.executable, str(driver)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
@@ -478,6 +479,8 @@ def _idle_driver(tmp_path, limit):
         env=env,
         text=True,
     )
+    assert process.stdin and process.stdout and process.stderr
+    return process
 
 
 # A kept REPL that nobody called held its interpreter until the session ended.
@@ -485,6 +488,7 @@ def test_an_idle_repl_ends_itself(tmp_path):
     driver = _idle_driver(tmp_path, 0.3)
     try:
         assert driver.wait(timeout=10) == 0
+        assert driver.stderr is not None
         assert "no request" in driver.stderr.read()
     finally:
         driver.kill()
@@ -492,6 +496,7 @@ def test_an_idle_repl_ends_itself(tmp_path):
 
 def test_a_running_eval_keeps_the_repl_alive(tmp_path):
     driver = _idle_driver(tmp_path, 0.3)
+    assert driver.stdin is not None and driver.stdout is not None
     try:
         driver.stdin.write('{"id": "a", "code": "import time; time.sleep(1.5); 7"}\n')
         driver.stdin.flush()
