@@ -19,9 +19,8 @@ Vis installs the implementation for that runtime. In Babashka, call the same too
 Clojure names, for example `(py/run-tests {:paths ["tests"] :coverage true})`.
 
 The Babashka implementation needs `uv` on `PATH`. It uses a separate CPython for the
-backend, not Vis Python. Tests and REPL code still run in the project interpreter
-inside the Vis jail. Set up pytest and coverage in the project environment.
-Vis shared Python packages and Python edit hooks are not available in Babashka.
+backend, not Vis Python. Tests and REPL code run inside the Vis jail. The Python
+edit hooks are available only in the Python runtime.
 
 ## Use in `py3`
 
@@ -58,13 +57,18 @@ print(result.diagnostics)
 
 ## Configuration
 
-To run tests and the REPL with Vis shared packages instead of the project's virtual environment,
-set this in the project's `vis.yml`:
+To run tests and the REPL in a shared environment, set this in the project's `vis.yml`:
 
 ```yaml
 python:
   environment: shared
 ```
+
+In the Python runtime, this selects Vis shared Python packages. In Babashka, uv
+creates a separate Python 3.12 environment in the extension state directory.
+Projects that select `shared` reuse that environment and its packages. They do
+not use Vis Python. Start the REPL to install the project's declared dependencies
+before you run tests. Add pytest and, for coverage, coverage.py to those dependencies.
 
 ## Development
 

@@ -9,11 +9,14 @@ import shutil
 import sys
 import tempfile
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
 # The isolated interpreter never adds the workspace to its import path.
-sys.path.insert(0, str(Path(__file__).resolve().with_name("src")))
+BACKEND = Path(__file__).resolve().parent
+sys.path[:0] = [str(BACKEND / "src"), str(BACKEND)]
 
+from shared import SharedPython  # noqa: E402
 from vis_lang_interface import process, runtime  # noqa: E402
 
 from vis_lang_python import PythonTools, repl, ruff_tool, toolchain  # noqa: E402
@@ -50,7 +53,7 @@ class Broker:
             self.cache_env["UV_OFFLINE"] = offline
 
         paths = []
-        for name in ("uv", "poetry", "python3", "python", "ruff"):
+        for name in ("uv", "poetry", "python3.12", "python3", "python", "ruff"):
             if command := shutil.which(name):
                 resolved = Path(command).resolve()
                 paths.extend((command, str(resolved)))
@@ -185,12 +188,21 @@ def main():
     }
     try:
         tool = request["tool"]
-        if profile["environment"] == "shared" and tool in {"run_tests", "repl_start"}:
-            raise RuntimeError(
-                "Vis shared Python is not available in Babashka. "
-                "Set python.environment to project in vis.yml."
-            )
-        result = methods[tool](*request["args"], **request["options"])
+        use_shared = profile["environment"] == "shared" and tool in {
+            "run_tests",
+            "repl_start",
+        }
+        if use_shared:
+            shared = SharedPython(state, scratch)
+            with shared.locked():
+                shared.provision(broker, root)
+            shared.bind()
+        # Starts in different projects can install into the same environment.
+        guard = (
+            shared.locked() if use_shared and tool == "repl_start" else nullcontext()
+        )
+        with guard:
+            result = methods[tool](*request["args"], **request["options"])
         send({"result": dataclasses.asdict(result)})
     except Exception as exc:
         send({"error": str(exc)})
