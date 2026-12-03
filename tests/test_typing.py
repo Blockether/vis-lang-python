@@ -11,9 +11,10 @@ import pytest
 pytest.importorskip("pyright")
 
 ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "babashka" / "backend" / "src"
 TARGETS = (
     ROOT / "extension.py",
-    ROOT / "src",
+    SOURCE,
     ROOT / "tests",
 )
 
@@ -32,7 +33,7 @@ def test_sources_and_tests_pass_pyright_standard(tmp_path):
             {
                 "typeCheckingMode": "standard",
                 "pythonVersion": "3.11",
-                "extraPaths": [str(ROOT / "src")],
+                "extraPaths": [str(SOURCE)],
             }
         )
     )

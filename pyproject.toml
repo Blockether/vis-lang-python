@@ -12,9 +12,13 @@ dependencies = [
 
 [tool.vis]
 category = "tools"
-source_paths = ["src"]
+source_paths = ["babashka/backend/src"]
+
+[tool.setuptools.packages.find]
+where = ["babashka/backend/src"]
 
 [tool.ruff]
+src = ["babashka/backend/src"]
 # The README aligns its examples for people to read; ruff must not reflow them.
 extend-exclude = ["*.md"]
 
@@ -23,7 +27,7 @@ extend-exclude = ["*.md"]
 select = ["E4", "E7", "E9", "F", "I"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["babashka/backend/src"]
 # TestResult from the contract is data, not a test case: collect functions only.
 python_classes = []
 markers = ["installs: the test reaches the dependency installation of a REPL start"]

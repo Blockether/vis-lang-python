@@ -12,6 +12,17 @@ vis-agent extension install blockether/vis-lang-python --global --trust
 Use Vis 0.8.0 or later. Install pytest in each project you test. The extension supplies Ruff
 when neither the project environment nor `PATH` has it.
 
+## Runtimes
+
+Use `vis-agent set runtime python` or `vis-agent set runtime babashka` before installation.
+Vis installs the implementation for that runtime. In Babashka, call the same tools with
+Clojure names, for example `(py/run-tests {:paths ["tests"] :coverage true})`.
+
+The Babashka implementation needs `uv` on `PATH`. It uses a separate CPython for the
+backend, not Vis Python. Tests and REPL code still run in the project interpreter
+inside the Vis jail. Set up pytest and coverage in the project environment.
+Vis shared Python packages and Python edit hooks are not available in Babashka.
+
 ## Use in `py3`
 
 | Tool | Purpose |
@@ -59,7 +70,11 @@ python:
 
 ```bash
 vis-agent python -m pytest tests -q
+cd babashka && bb test
 ```
+
+To check the schema, set `VIS_CONTRACT_DIR` to the Vis schema directory. Run
+`uv run --with pytest --with jsonschema pytest tests/test_contract.py -q` from this package.
 
 The repair port and its regression corpus come from `clj-parinferish` under the MIT License.
 See [NOTICE](NOTICE).
