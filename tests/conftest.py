@@ -1,7 +1,12 @@
 """Tests of other behaviour install nothing: only `installs` tests reach an installer."""
 
+import json
+from pathlib import Path
+from runpy import run_path
+
 import pytest
 from blockether import vis
+from blockether.vis._extension_bindings import PackageBindings, current
 from vis_lang_interface import process, runtime
 
 from vis_lang_python import environment, repl
@@ -33,3 +38,19 @@ def local_sdk(monkeypatch):
         monkeypatch.setattr(module, "attach_shell", attach)
     with vis.testing.LocalBackend() as backend, backend.bind(session_id="tests"):
         yield backend
+
+
+@pytest.fixture
+def load_entry():
+    """Load the entry with the same package declaration as the gateway."""
+    root = Path(__file__).resolve().parents[1]
+    contract = json.loads((root / "vis-extension.json").read_text())
+
+    def load():
+        token = current.set(PackageBindings(contract))
+        try:
+            return run_path(str(root / "extension.py"))
+        finally:
+            current.reset(token)
+
+    return load

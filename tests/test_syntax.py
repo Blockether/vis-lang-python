@@ -1,8 +1,5 @@
 """Private edit hooks use local Python syntax checks without executing source."""
 
-import runpy
-from pathlib import Path
-
 import pytest
 from blockether import vis
 from vis_lang_interface import process
@@ -87,30 +84,33 @@ def test_await_outside_a_function_is_not_an_error(compiler, tmp_path):
 
 
 @pytest.fixture
-def extension(compiler, monkeypatch, tmp_path):
+def extension(compiler, monkeypatch, tmp_path, load_entry):
     monkeypatch.setattr(vis.context, "workspace_root", lambda: tmp_path)
     monkeypatch.setattr(
         vis.context, "workspace_files", lambda: list(tmp_path.glob("*"))
     )
-    namespace = runpy.run_path(
-        str(Path(__file__).resolve().parents[1] / "extension.py")
-    )
-    return namespace["extension"].to_declaration()
+    package = load_entry()["extension"]
+    _, callbacks = package._declaration()
+    normalized = package._package.normalized
+    return {
+        "hooks": [callbacks[row["handler"]] for row in normalized["hooks"]],
+        "ctx": callbacks[normalized["context"]["handler"]],
+    }
 
 
 def test_registered_hooks_report_python_writes_until_repaired(extension, tmp_path):
     path = tmp_path / "example.pyi"
     path.write_text("value: int\n")
-    before, after = extension["op_hooks"]
+    before, after = extension["hooks"]
     call = {"op": "py3", "args": [], "result": {}}
-    before["fn"](call)
+    before(call)
     path.write_text("return 1\n")
-    after["fn"](call)
+    after(call)
     report = extension["ctx"]()["python_syntax_errors"]
     assert len(report) == 1 and report[0].startswith("example.pyi:1:")
-    before["fn"](call)
+    before(call)
     path.write_text("value: int\n")
-    after["fn"](call)
+    after(call)
     assert extension["ctx"]() == {}
 
 
@@ -125,11 +125,11 @@ def test_parser_failures_reach_the_guard_without_a_false_verdict(
     path.write_text("pass\n")
     with pytest.raises(RuntimeError):
         tools._check_syntax({str(path): "value = (\n"}, tmp_path)
-    before, after = extension["op_hooks"]
+    before, after = extension["hooks"]
     call = {"op": "py3", "args": [], "result": {}}
-    before["fn"](call)
+    before(call)
     path.write_text("value = (\n")
-    after["fn"](call)
+    after(call)
     assert path.read_text() == "value = (\n"
     assert extension["ctx"]() == {}
 
@@ -137,11 +137,11 @@ def test_parser_failures_reach_the_guard_without_a_false_verdict(
 def test_registered_hook_repairs_written_file_after_block(extension, tmp_path):
     path = tmp_path / "example.py"
     path.write_text("value = [1]\n")
-    before, after = extension["op_hooks"]
+    before, after = extension["hooks"]
     call = {"op": "py3", "args": [{"code": "pass"}], "result": {}}
-    before["fn"](call)
+    before(call)
     path.write_text("value = [2\n")
-    after["fn"](call)
+    after(call)
     context = extension["ctx"]()
     assert path.read_text() == "value = [2]\n"
     assert "python_syntax_errors" not in context
@@ -151,7 +151,7 @@ def test_registered_hook_repairs_written_file_after_block(extension, tmp_path):
 @pytest.mark.parametrize("source", ["print(42", "await function(", "await function()"])
 def test_registered_hook_leaves_block_repair_to_the_host(extension, source):
     call = {"op": "py3", "args": [{"code": source}], "result": {}}
-    assert extension["op_hooks"][0]["fn"](call) is None
+    assert extension["hooks"][0](call) is None
     assert call["args"] == [{"code": source}]
 
 

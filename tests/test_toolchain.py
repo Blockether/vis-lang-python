@@ -1,15 +1,12 @@
 """A confined run may execute the toolchain that the person installed at home."""
 
 import os
-import runpy
 import types
 from pathlib import Path
 
 from blockether import vis
 
 from vis_lang_python import toolchain
-
-ENTRYPOINT = Path(__file__).resolve().parents[1] / "extension.py"
 
 
 def _program(directory, name):
@@ -70,13 +67,9 @@ def test_a_grant_the_host_would_refuse_is_left_out(tmp_path, monkeypatch):
     ) == (str(tool),)
 
 
-def _declared():
-    """Compile the declaration that the host reads."""
-    namespace = runpy.run_path(str(ENTRYPOINT))
-    return namespace["extension"].to_declaration()
-
-
-def test_the_toolchain_is_read_only_and_the_caches_are_writable(tmp_path, monkeypatch):
+def test_the_toolchain_is_read_only_and_the_caches_are_writable(
+    tmp_path, monkeypatch, load_entry
+):
     tool = _program(tmp_path, "uv")
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
@@ -84,7 +77,8 @@ def test_the_toolchain_is_read_only_and_the_caches_are_writable(tmp_path, monkey
     monkeypatch.setenv("POETRY_CACHE_DIR", str(tmp_path / "poetry"))
     monkeypatch.setenv("PIP_CACHE_DIR", str(tmp_path / "pip"))
     monkeypatch.setenv("VIS_LANG_PYTHON_CACHE", str(tmp_path / "stamps"))
-    grants = _declared()["grants"]
+    grants = load_entry()["extension"]._bind_reply()["grants"]
+    assert all(Path(grant["path"]).exists() for grant in grants)
     assert [(str(grant["path"]), grant["mode"]) for grant in grants] == [
         (str(tool), "read"),
         (str(tmp_path / "uv-cache"), "read_write"),

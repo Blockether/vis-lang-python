@@ -19,6 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: Blockether/vis
+          ref: e7ad56a1d4926476ae7ce4acfe70025c874927ca
+          path: .vis-engine
       - uses: astral-sh/setup-uv@v7
         with:
           python-version: ${{ matrix.python }}
@@ -31,6 +36,8 @@ jobs:
         run: uv run ruff check .
       - name: Run the tests
         run: uv run --with pytest --with pyright==1.1.414 pytest tests -q
+        env:
+          VIS_CONTRACT_DIR: ${{ github.workspace }}/.vis-engine/packages/vis-contract/resources/vis-contract/schema
 
   versions:
     name: One version everywhere
@@ -41,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           package=$(python3 -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['version'])")
-          registered=$(python3 -c "import re,pathlib;print(re.search('version=\"([^\"]+)\"', pathlib.Path('extension.py').read_text()).group(1))")
+          registered=$(python3 -c "import json,pathlib;print(json.loads(pathlib.Path('vis-extension.json').read_text())['version'])")
           if [ "$package" != "$registered" ]; then
             echo "Package version $package disagrees with the registered extension version $registered." >&2
             exit 1

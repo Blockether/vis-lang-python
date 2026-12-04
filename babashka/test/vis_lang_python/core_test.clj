@@ -85,7 +85,7 @@
    (fn [_ events]
      (let [fixture (json/parse-string (slurp "../tests/fixtures/parity.json"))
            _ (load-file "extension.bb")
-           handler #(ns-resolve 'vis-lang-python.extension (symbol (str/replace % "_" "-")))]
+           handler #(ns-resolve 'vis-lang-python.extension (symbol (str "py--" (str/replace % "_" "-"))))]
        (doseq [{:strs [tool options result]} fixture]
          (is (= result (wire-result ((handler tool) (update-keys options keyword)))) tool)))
      (is (some #{:shell} @events) "The tools use the jail broker."))))

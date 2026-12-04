@@ -1,6 +1,5 @@
 """Argument handling that does not need a toolchain installed."""
 
-import runpy
 from pathlib import Path
 from typing import Any, cast
 
@@ -241,13 +240,9 @@ def test_draft_switch_updates_relative_format_tests_and_repl(tmp_path, monkeypat
         assert language.repl_status(cwd=".").directory == str(root.resolve())
 
 
-def _entrypoint():
-    return runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))[
-        "extension"
-    ].to_declaration()
-
-
-def test_entrypoint_binds_the_live_sdk_workspace_root(tmp_path, monkeypatch):
+def test_entrypoint_binds_the_live_sdk_workspace_root(
+    tmp_path, monkeypatch, load_entry
+):
     # Blockether/vis#280: the exposed methods must use the workspace of each call.
     roots = (tmp_path / "source", tmp_path / "draft")
     for root in roots:
@@ -262,33 +257,34 @@ def test_entrypoint_binds_the_live_sdk_workspace_root(tmp_path, monkeypatch):
         return tools.FormatResult("python", (), (), source=source)
 
     monkeypatch.setattr(tools.ruff_tool, "format_source", format_source)
-    methods = _entrypoint()["symbols"][0]["methods"]
-    formatter = next(method for method in methods if method["name"] == "format_code")
+    _, callbacks = load_entry()["extension"]._declaration()
+    formatter = callbacks["tool:py.format_code"]
     for root in roots:
         current["root"] = root
-        formatter["fn"](source="x\n")
+        formatter(source="x\n")
     assert [Path(root) for root in seen] == [root.resolve() for root in roots]
 
 
-def test_lint_and_test_runs_report_as_checks(monkeypatch):
+def test_lint_and_test_runs_report_as_checks(monkeypatch, load_entry):
     tags = {
-        method["name"]: method["tag"]
-        for method in _entrypoint()["symbols"][0]["methods"]
+        method["id"]: method["tag"]
+        for method in load_entry()["extension"].to_declaration()["groups"][0]["methods"]
     }
     assert (tags["lint_code"], tags["run_tests"]) == ("verification", "verification")
     assert tags["format_code"] == "mutation"
 
 
-def test_syntax_checks_are_private_hooks(monkeypatch):
-    extension = _entrypoint()
-    assert [(tuple(hook["ops"]), hook["phase"]) for hook in extension["op_hooks"]] == [
+def test_syntax_checks_are_private_hooks(monkeypatch, load_entry):
+    module = load_entry()
+    extension = module["extension"].to_declaration()
+    assert [(tuple(hook["ops"]), hook["phase"]) for hook in extension["hooks"]] == [
         (("py3",), "before"),
         (("py3",), "after"),
     ]
-    members = extension["symbols"][0]["methods"]
-    assert "py.check_syntax" not in {member["name"] for member in members}
-    assert "check_syntax" not in extension["prompt"]
-    guard = extension["ctx"].__self__
+    members = extension["groups"][0]["methods"]
+    assert "check_syntax" not in {member["id"] for member in members}
+    assert "check_syntax" not in module["extension"]._bind_reply()["prompt"]
+    guard = module["GUARD"]
     assert guard.key == "python_syntax_errors"
     assert guard.covers("src/a.py") and guard.covers("src/a.pyi")
     assert not guard.covers("src/a.clj")
@@ -318,10 +314,12 @@ def test_code_ruff_cannot_format_is_shown_as_given(tmp_path, monkeypatch):
     assert (answer.code, answer.error) == ("def (:", "SyntaxError")
 
 
-def test_every_tool_owns_an_activity_and_an_evaluation_shows_its_code(monkeypatch):
-    module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
-    methods = module["extension"].to_declaration()["symbols"][0]["methods"]
-    assert_methods(methods)
+def test_every_tool_owns_an_activity_and_an_evaluation_shows_its_code(
+    monkeypatch, load_entry
+):
+    module = load_entry()
+    methods = module["extension"].to_declaration()["groups"][0]["methods"]
+    assert_methods([dict(row, name=row["id"]) for row in methods])
     activity = module["_repl_eval_activity"]
     running = activity.render(phase="start", args=(), kwargs={"code": "1 + 2"})
     assert (running.headline, running.summary) == ("Evaluate in Python REPL", "running")

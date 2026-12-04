@@ -6,7 +6,7 @@ keywords = ["language-tools", "development"]
 requires-python = ">=3.12"
 dependencies = [
   "vis-agent>=0.8.0",
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@4f886a644a631825fb68e009248768e86ae826d9",
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@7085968f36c328e2a88e2a37a54a3a0382e4cd35",
   "ruff>=0.14",
 ]
 
@@ -31,3 +31,7 @@ pythonpath = ["babashka/backend/src"]
 # TestResult from the contract is data, not a test case: collect functions only.
 python_classes = []
 markers = ["installs: the test reaches the dependency installation of a REPL start"]
+
+[tool.uv.sources]
+# TODO: Use the next released Vis SDK.
+vis-agent = { git = "https://github.com/Blockether/vis", rev = "e7ad56a1d4926476ae7ce4acfe70025c874927ca", subdirectory = "packages/vis-agent" }

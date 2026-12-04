@@ -1,5 +1,7 @@
 """Vis entrypoint. The tools themselves live in vis_lang_python."""
 
+from pathlib import Path
+
 from blockether import vis
 from vis_lang_interface import presentation
 from vis_lang_interface.syntax import SyntaxGuard
@@ -9,12 +11,7 @@ from vis_lang_python.repair import repair_source
 from vis_lang_python.toolchain import grantable, toolchain_paths
 from vis_lang_python.tools import SYNTAX_SUFFIXES, PythonTools, _check_syntax
 
-extension = vis.Extension(
-    name="vis-lang-python",
-    description="Python tools: ruff formatting and lint, pytest runs and a managed project REPL.",
-    version="2.0.2",
-    alias="py",
-)
+extension = vis.Extension()
 
 
 def _bind(
@@ -22,7 +19,6 @@ def _bind(
     label,
     build,
     *,
-    tag: vis.types.ToolTag = "observation",
     show_start=True,
     describe=None,
 ):
@@ -31,7 +27,6 @@ def _bind(
         PythonTools,
         name,
         extension.method(
-            tag=tag,
             activity=presentation.activity(
                 label, build, show_start=show_start, describe=describe
             ),
@@ -43,26 +38,22 @@ _bind(
     "format_code",
     "Format Python code",
     lambda result: presentation.format_presentation("Format Python code", result),
-    tag="mutation",
     show_start=False,
 )
 _bind(
     "lint_code",
     "Lint Python code",
     lambda result: presentation.lint_presentation("Lint Python code", result),
-    tag="verification",
 )
 _bind(
     "run_tests",
     "Run Python tests",
     lambda result: presentation.test_presentation("Run Python tests", result),
-    tag="verification",
 )
 _bind(
     "repl_start",
     "Start Python REPL",
     lambda result: presentation.session_presentation("Start Python REPL", result),
-    tag="mutation",
 )
 _bind(
     "repl_status",
@@ -74,7 +65,6 @@ _bind(
     "repl_stop",
     "Stop Python REPL",
     lambda result: presentation.session_presentation("Stop Python REPL", result),
-    tag="mutation",
     show_start=False,
 )
 _repl_eval_activity = presentation.activity(
@@ -82,7 +72,7 @@ _repl_eval_activity = presentation.activity(
     lambda result: presentation.repl_presentation("Evaluate in Python REPL", result),
     describe=presentation.code_argument("python"),
 )
-extension.method(tag="mutation", activity=_repl_eval_activity)(PythonTools.repl_eval)
+extension.method(activity=_repl_eval_activity)(PythonTools.repl_eval)
 
 
 PROMPT = """Python tools, not shell (signatures: doc(name)):
@@ -99,15 +89,18 @@ GUARD = SyntaxGuard(
 )
 
 # Vis gives these paths only to this extension's own processes.
+# Bind can grant a cache only after the directory exists.
 for path in toolchain_paths():
     extension.grant(path, reason="Run the Python toolchain for REPLs, tests and lint.")
 for path in grantable(cache_paths(), existing=False):
+    Path(path).mkdir(parents=True, exist_ok=True)
     extension.grant(
         path,
         "read_write",
         reason="Share the uv, Poetry and pip caches with the person's own tools.",
     )
 for path in grantable([sync_stamps()], existing=False):
+    Path(path).mkdir(parents=True, exist_ok=True)
     extension.grant(
         path, "read_write", reason="Remember which project dependencies are installed."
     )
@@ -121,5 +114,6 @@ extension.expose(
     name="py",
 )
 extension.prompt = PROMPT
-extension.ctx = GUARD.ctx
-GUARD.register_hooks(extension)
+extension.callback("context")(GUARD.ctx)
+extension.hook(id="before_block")(GUARD.before_block)
+extension.hook(id="after_edit")(GUARD.after_edit)

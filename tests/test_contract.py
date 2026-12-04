@@ -1,6 +1,5 @@
 """Check shared declarations and deterministic cross-runtime results."""
 
-import ast
 import dataclasses
 import inspect
 import json
@@ -14,26 +13,23 @@ from vis_lang_python import PythonTools
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACT = json.loads((ROOT / "vis-extension.json").read_text())
+TOOLS = CONTRACT["groups"][0]["methods"]
 CASES = json.loads((ROOT / "tests" / "fixtures" / "parity.json").read_text())
 
 
-def test_contract_keeps_the_python_declaration():
-    tree = ast.parse((ROOT / "extension.py").read_text())
-    registered = {
-        ast.literal_eval(call.args[0])
-        for statement in tree.body
-        if isinstance(statement, ast.Expr)
-        and isinstance((call := statement.value), ast.Call)
-        and isinstance(call.func, ast.Name)
-        and call.func.id == "_bind"
-    } | {"repl_eval"}
-    assert {tool["id"] for tool in CONTRACT["tools"]} == registered
+def test_contract_keeps_the_python_declaration(load_entry):
+    extension = load_entry()["extension"]
+    declaration, callbacks = extension._declaration()
+    assert declaration == CONTRACT
+    assert {f"tool:py.{tool['id']}" for tool in TOOLS} == {
+        id for id in callbacks if id.startswith("tool:")
+    }
     project = load_toml((ROOT / "pyproject.toml").read_text())["project"]
     assert (CONTRACT["name"], CONTRACT["version"]) == (
         project["name"],
         project["version"],
     )
-    for tool in CONTRACT["tools"]:
+    for tool in TOOLS:
         method = getattr(PythonTools, tool["id"])
         doc = (method.__doc__ or "").strip().splitlines()
         assert doc[0] == tool["doc"].splitlines()[0]
@@ -59,7 +55,7 @@ def test_contract_schema():
     )
     schema_id = "https://vis.blockether.com/schema/extension.json"
     validator({"$ref": schema_id}, registry=registry).validate(CONTRACT)
-    results = {tool["id"]: tool["result"] for tool in CONTRACT["tools"]}
+    results = {tool["id"]: tool["result"] for tool in TOOLS}
     for case in CASES:
         validator(results[case["tool"]], registry=registry).validate(case["result"])
 
