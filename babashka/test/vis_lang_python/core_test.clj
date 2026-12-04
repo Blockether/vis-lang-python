@@ -84,10 +84,10 @@
   (in-project
    (fn [_ events]
      (let [fixture (json/parse-string (slurp "../tests/fixtures/parity.json"))
-           declaration (:vis/extension (load-file "extension.bb"))
-           mapping (into {} (map (fn [{:keys [id fn]}] [(name id) fn])) (:tools declaration))]
+           _ (load-file "extension.bb")
+           handler #(ns-resolve 'vis-lang-python.extension (symbol (str/replace % "_" "-")))]
        (doseq [{:strs [tool options result]} fixture]
-         (is (= result (wire-result ((mapping tool) (update-keys options keyword)))) tool)))
+         (is (= result (wire-result ((handler tool) (update-keys options keyword)))) tool)))
      (is (some #{:shell} @events) "The tools use the jail broker."))))
 
 (deftest ruff-files-and-errors
