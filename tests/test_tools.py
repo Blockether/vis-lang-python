@@ -6,6 +6,7 @@ from typing import Any, cast
 
 import pytest
 from blockether import vis
+from vis_lang_interface.testing import assert_methods
 
 from vis_lang_python import tools
 
@@ -320,7 +321,7 @@ def test_code_ruff_cannot_format_is_shown_as_given(tmp_path, monkeypatch):
 def test_every_tool_owns_an_activity_and_an_evaluation_shows_its_code(monkeypatch):
     module = runpy.run_path(str(Path(__file__).resolve().parents[1] / "extension.py"))
     methods = module["extension"].to_declaration()["symbols"][0]["methods"]
-    assert all(method["activity"]["label"][:1].isupper() for method in methods)
+    assert_methods(methods)
     activity = module["_repl_eval_activity"]
     running = activity.render(phase="start", args=(), kwargs={"code": "1 + 2"})
     assert (running.headline, running.summary) == ("Evaluate in Python REPL", "running")

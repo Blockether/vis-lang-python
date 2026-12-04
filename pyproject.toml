@@ -6,7 +6,7 @@ keywords = ["language-tools", "development"]
 requires-python = ">=3.12"
 dependencies = [
   "vis-agent>=0.8.0",
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@v5.2.0",
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@4f886a644a631825fb68e009248768e86ae826d9",
   "ruff>=0.14",
 ]
 
