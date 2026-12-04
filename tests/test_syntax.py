@@ -74,6 +74,18 @@ def test_sources_are_checked_locally_without_starting_a_process(monkeypatch, tmp
     assert result.is_clean and result.files == 2
 
 
+def test_await_outside_a_function_is_not_an_error(compiler, tmp_path):
+    source = "result = await fetch()\nasync for item in items:\n    pass\n"
+    assert compiler({"block.py": source}, tmp_path).is_clean
+    assert (
+        syntax.check(
+            source + "value = 1\n", "block.py", syntax.check(source, "block.py")
+        ).error
+        is None
+    )
+    assert not compiler({"block.py": "await fetch()\nreturn 1\n"}, tmp_path).is_clean
+
+
 @pytest.fixture
 def extension(compiler, monkeypatch, tmp_path):
     monkeypatch.setattr(vis.context, "workspace_root", lambda: tmp_path)

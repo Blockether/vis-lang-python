@@ -10,6 +10,9 @@ change the verdict on another: a `global` statement outside a function, a
 
 A statement in the body of a top-level class compiles under a copy of the class
 header, so that name mangling and type parameters stay the same.
+
+An `await` outside a function is not an error: notebooks, REPL cells and sandbox
+blocks run such files.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ FUTURE_FLAGS = 0
 for _name in __future__.all_feature_names:
     FUTURE_FLAGS |= getattr(__future__, _name).compiler_flag
 _NEWLINE = re.compile("\n")
+_AWAIT = ast.PyCF_ALLOW_TOP_LEVEL_AWAIT
 
 
 @dataclass(frozen=True)
@@ -53,7 +57,7 @@ def check(text, path, previous=None):
         if found is not None:
             return found
     try:
-        code = compile(text, path, "exec", dont_inherit=True)
+        code = compile(text, path, "exec", _AWAIT, dont_inherit=True)
     except SyntaxError as error:
         return Compiled(text, (error.lineno or 0, error.offset or 0, error.msg))
     return Compiled(text, None, code.co_flags & FUTURE_FLAGS)
@@ -102,8 +106,8 @@ def _changes(text, path, previous):
     source = header + text[first:end]
     flags = previous.flags
     try:
-        tree = compile(source, path, "exec", flags | ast.PyCF_ONLY_AST, True)
-        compile(tree, path, "exec", flags, True)
+        tree = compile(source, path, "exec", flags | _AWAIT | ast.PyCF_ONLY_AST, True)
+        compile(tree, path, "exec", flags | _AWAIT, True)
     except SyntaxError:
         return None
     if _is_global(tree.body):
