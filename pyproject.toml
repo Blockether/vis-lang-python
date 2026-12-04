@@ -6,7 +6,7 @@ keywords = ["language-tools", "development"]
 requires-python = ">=3.12"
 dependencies = [
   "vis-agent>=0.8.0",
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@7085968f36c328e2a88e2a37a54a3a0382e4cd35",
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@40e5ed7f3aa1963b90330cf8173e4ca7962ea3a3",
   "ruff>=0.14",
 ]
 
@@ -33,5 +33,5 @@ python_classes = []
 markers = ["installs: the test reaches the dependency installation of a REPL start"]
 
 [tool.uv.sources]
-# TODO: Use the next released Vis SDK.
-vis-agent = { git = "https://github.com/Blockether/vis", rev = "e7ad56a1d4926476ae7ce4acfe70025c874927ca", subdirectory = "packages/vis-agent" }
+# Use the released vis-agent version after the next runtime release.
+vis-agent = { git = "https://github.com/Blockether/vis-python-runtime", rev = "25dbaee861e30f02c549b06cbe002e23fdcd00bb", subdirectory = "sdk" }
