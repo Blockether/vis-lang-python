@@ -84,7 +84,8 @@
   (in-project
    (fn [_ events]
      (let [fixture (json/parse-string (slurp "../tests/fixtures/parity.json"))
-           mapping {"format_code" tools/format-code "lint_code" tools/lint-code}]
+           declaration (:vis/extension (load-file "extension.bb"))
+           mapping (into {} (map (fn [{:keys [id fn]}] [(name id) fn])) (:tools declaration))]
        (doseq [{:strs [tool options result]} fixture]
          (is (= result (wire-result ((mapping tool) (update-keys options keyword)))) tool)))
      (is (some #{:shell} @events) "The tools use the jail broker."))))
