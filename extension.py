@@ -1,7 +1,5 @@
 """Vis entrypoint. The tools themselves live in vis_lang_python."""
 
-from pathlib import Path
-
 from blockether import vis
 from vis_lang_interface import presentation
 from vis_lang_interface.syntax import SyntaxGuard
@@ -89,18 +87,16 @@ GUARD = SyntaxGuard(
 )
 
 # Vis gives these paths only to this extension's own processes.
-# Bind can grant a cache only after the directory exists.
+# Bind can request access to existing caches, but cannot create them.
 for path in toolchain_paths():
     extension.grant(path, reason="Run the Python toolchain for REPLs, tests and lint.")
-for path in grantable(cache_paths(), existing=False):
-    Path(path).mkdir(parents=True, exist_ok=True)
+for path in grantable(cache_paths()):
     extension.grant(
         path,
         "read_write",
         reason="Share the uv, Poetry and pip caches with the person's own tools.",
     )
-for path in grantable([sync_stamps()], existing=False):
-    Path(path).mkdir(parents=True, exist_ok=True)
+for path in grantable([sync_stamps()]):
     extension.grant(
         path, "read_write", reason="Remember which project dependencies are installed."
     )

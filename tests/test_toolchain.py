@@ -72,11 +72,16 @@ def test_the_toolchain_is_read_only_and_the_caches_are_writable(
 ):
     tool = _program(tmp_path, "uv")
     monkeypatch.setenv("PATH", str(tmp_path))
-    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
-    monkeypatch.setenv("UV_PYTHON_INSTALL_DIR", str(tmp_path / "pythons"))
-    monkeypatch.setenv("POETRY_CACHE_DIR", str(tmp_path / "poetry"))
-    monkeypatch.setenv("PIP_CACHE_DIR", str(tmp_path / "pip"))
-    monkeypatch.setenv("VIS_LANG_PYTHON_CACHE", str(tmp_path / "stamps"))
+    for name, directory in (
+        ("UV_CACHE_DIR", "uv-cache"),
+        ("UV_PYTHON_INSTALL_DIR", "pythons"),
+        ("POETRY_CACHE_DIR", "poetry"),
+        ("PIP_CACHE_DIR", "pip"),
+        ("VIS_LANG_PYTHON_CACHE", "stamps"),
+    ):
+        cache = tmp_path / directory
+        cache.mkdir()
+        monkeypatch.setenv(name, str(cache))
     grants = load_entry()["extension"]._bind_reply()["grants"]
     assert all(Path(grant["path"]).exists() for grant in grants)
     assert [(str(grant["path"]), grant["mode"]) for grant in grants] == [

@@ -42,6 +42,34 @@ def test_contract_keeps_the_python_declaration(load_entry):
                 assert declared["default"] == json.loads(json.dumps(actual.default))
 
 
+def test_bind_does_not_create_shared_caches(load_entry, tmp_path, monkeypatch):
+    existing = tmp_path / "existing-cache"
+    existing.mkdir()
+    missing = tmp_path / "missing-cache"
+    monkeypatch.setenv("UV_CACHE_DIR", str(existing))
+    monkeypatch.setenv("PIP_CACHE_DIR", str(missing))
+    mkdir = Path.mkdir
+
+    def confined_mkdir(path, *args, **kwargs):
+        if path in (existing, missing):
+            raise PermissionError(f"Cannot write to {path} during bind")
+        return mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", confined_mkdir)
+    extension = load_entry()["extension"]
+    contract, _ = extension._declaration()
+    cache_grants = {
+        row["path"]: row["mode"] for row in extension._bind_reply()["grants"]
+    }
+    assert cache_grants[str(existing)] == "read_write"
+    assert str(missing) not in cache_grants
+    assert any(
+        row["path"] == "${workspace}" and row["mode"] == "read_write"
+        for row in contract["grants"]
+    )
+    assert not missing.exists()
+
+
 def test_contract_schema():
     contract_dir = os.environ.get("VIS_CONTRACT_DIR")
     if not contract_dir:
