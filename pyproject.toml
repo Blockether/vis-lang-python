@@ -1,12 +1,12 @@
 [project]
 name = "vis-lang-python"
-version = "2.0.2"
+version = "2.1.0"
 description = "Python tools for Vis: ruff formatting and lint, pytest runs and a managed project REPL."
 keywords = ["language-tools", "development"]
 requires-python = ">=3.12"
 dependencies = [
   "vis-agent>=0.8.0",
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@40e5ed7f3aa1963b90330cf8173e4ca7962ea3a3",
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@ed4a333bfcd89c00cf66e7959b2884dd12961693",
   "ruff>=0.14",
 ]
 
@@ -20,7 +20,7 @@ where = ["babashka/backend/src"]
 [tool.ruff]
 src = ["babashka/backend/src"]
 # The README aligns its examples for people to read; ruff must not reflow them.
-extend-exclude = ["*.md"]
+extend-exclude = ["*.md", ".vis-engine"]
 
 [tool.ruff.lint]
 # Pinned so a new ruff default set cannot change the verdict of a release.
