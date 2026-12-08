@@ -472,6 +472,16 @@ class ReplError(RuntimeError):
     """A REPL call that cannot be served — down, timed out, or dead."""
 
 
+class _FilesUnavailable(ReplError):
+    """The known shell is live, but its rendezvous cannot be opened."""
+
+    def __init__(self, shell, cmd):
+        super().__init__(
+            "The live REPL files are unavailable. Call py.repl_stop() to end it."
+        )
+        self.shell, self.cmd = shell, cmd
+
+
 class ReplTimeout(ReplError):
     """A request whose answer did not come within its budget."""
 
@@ -756,27 +766,32 @@ def _kept(cwd: str) -> _Repl | None:
     if shell.poll() is not None:
         return None
     command = str(shell.command or "")
-    placed, inputs = _kept_start(command)
-    candidates = [placed] if placed else _kept_commands(cwd)
     try:
         words = shlex.split(command)
     except ValueError:
-        return None
-    cmd = next((c for c in candidates if words[: len(c) + 1] == ["exec", *c]), None)
-    shell_cwd = shell.cwd
-    if (
-        cmd is None
-        or shell_cwd is None
-        or os.path.realpath(cwd) != os.path.realpath(shell_cwd)
-    ):
-        return None
+        words = []
+    cmd = words[1:-4]
     place = _kept_directory(command)
-    if not place or not os.path.isfile(os.path.join(place, "driver.py")):
-        return None
+    requests = os.path.join(place or "", "requests")
+    answers = os.path.join(place or "", "answers")
+    if (
+        words[:1] != ["exec"]
+        or len(cmd) < 3
+        or cmd[-2:] != ["-c", LOADER]
+        or not os.path.isabs(place or "")
+        or words[-4:]
+        != [f"3<>{requests}", f"4<>{answers}", f"<{requests}", f">{answers}"]
+        or not shell.cwd
+        or os.path.realpath(cwd) != os.path.realpath(shell.cwd)
+    ):
+        raise ReplError("Cannot recognize the live REPL command. It was not stopped.")
+    if not os.path.isfile(os.path.join(place, "driver.py")):
+        raise _FilesUnavailable(shell, cmd)
     try:
         meeting = runtime.Rendezvous(path=place).open()
-    except OSError:
-        return None
+    except OSError as ex:
+        raise _FilesUnavailable(shell, cmd) from ex
+    _, inputs = _kept_start(command)
     live = runtime.Runtime(shell, meeting, cmd, cwd, kept=True)
     kept = _Repl(live, cwd, cmd, _kept_fingerprint(command), place, inputs)
     # An earlier process may have left code running in it.
@@ -824,7 +839,19 @@ def _status(cwd: str, repl: _Repl | None) -> dict:
 def status(options=None) -> dict:
     options = options or {}
     cwd = _project_dir(options)
-    repl = _live(cwd)
+    try:
+        repl = _live(cwd)
+    except _FilesUnavailable as ex:
+        return {
+            "result": "status",
+            "cwd": cwd,
+            "id": _repl_id(options, cwd),
+            "status": "up",
+            "running": True,
+            "pid": ex.shell.pid,
+            "cmd": [*ex.cmd[:-2], "<vis python driver>"],
+            "message": str(ex),
+        }
     answer = _status(cwd, repl)
     if repl is not None and not repl.answers(ANSWER_CHECK_S):
         answer["busy"] = True
@@ -850,6 +877,20 @@ def start(options=None) -> dict:
         return _start(options, cwd)
 
 
+def _reachable(cwd):
+    """The live REPL for `cwd`, after ending one whose files are gone.
+
+    Such a REPL can no longer be reached, so its state is lost already, and a
+    start replaces it instead of failing.
+    """
+    try:
+        return _live(cwd)
+    except _FilesUnavailable as ex:
+        ex.shell.stop()
+        _forget(cwd)
+        return None
+
+
 def _start(options: dict, cwd: str) -> dict:
     repl_id = _repl_id(options, cwd)
     shared = bool(options.get("shared"))
@@ -858,7 +899,7 @@ def _start(options: dict, cwd: str) -> dict:
         raise ValueError(
             "upgrade=True is not allowed when python.dependency_sync is never"
         )
-    live = _live(cwd)
+    live = _reachable(cwd)
     if live:
         answer = _status(cwd, live)
         answer["id"] = repl_id
@@ -920,7 +961,7 @@ def _start(options: dict, cwd: str) -> dict:
             " could not be installed, and the project has no environment to run in.",
             "sync": ready.sync,
         }
-    meeting = runtime.Rendezvous("python").open()
+    meeting = runtime.Rendezvous("python", persistent=True).open()
     try:
         # The driver is a file next to the runtime's channels, not 17k of source
         # on a command line the shell would have to carry through intact.
@@ -999,10 +1040,15 @@ def stop(options=None) -> dict:
     managed the result says `not-managed`, not a stop that never happened."""
     options = options or {}
     cwd = _project_dir(options)
-    repl = _live(cwd)
+    try:
+        repl = _live(cwd)
+    except _FilesUnavailable as ex:
+        ex.shell.stop()
+        repl = ex
+    else:
+        if repl:
+            repl.kill()
     _forget(cwd)
-    if repl:
-        repl.kill()
     return {
         "result": "stopped" if repl else "not-managed",
         "cwd": cwd,

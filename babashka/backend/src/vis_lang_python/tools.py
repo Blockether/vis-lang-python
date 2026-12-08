@@ -93,7 +93,9 @@ def _session(language, answer):
         happened = "running" if is_running else "not running"
     detail = [happened.replace("-", " ")]
     if answer.get("busy"):
-        detail += ["busy", str(answer.get("message") or "")]
+        detail.append("busy")
+    if answer.get("message"):
+        detail.append(str(answer["message"]))
     detail.append(environment.describe(answer.get("sync")))
     if answer.get("stale"):
         detail.append(environment.STALE)
