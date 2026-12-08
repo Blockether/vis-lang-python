@@ -1,8 +1,11 @@
 """Ruff's report becomes contract diagnostics without losing its rule codes."""
 
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
+from vis_lang_interface import ToolMissing
 
 from vis_lang_python import ruff_tool
 
@@ -167,3 +170,53 @@ def test_a_final_newline_ruff_adds_counts_as_a_changed_line(tmp_path):
     result = ruff_tool.format_source("x = 1", str(tmp_path))
     assert result.source == "x = 1\n"
     assert (result.lines_added, result.lines_removed) == (1, 1)
+
+
+def _no_ruff(monkeypatch, tmp_path, uv):
+    """No project ruff, none on PATH and no ruff package: only `uv` may be there."""
+    monkeypatch.setattr(
+        ruff_tool.shutil, "which", lambda name: uv if name == "uv" else None
+    )
+    monkeypatch.setitem(sys.modules, "ruff.__main__", None)
+    monkeypatch.setattr(ruff_tool, "_uv_ruff", [])
+
+
+# A package worker installs no programs, so the bundled ruff was never there and
+# every py.lint_code and py.format_code failed with "ruff is not on PATH".
+def test_without_any_ruff_uv_fetches_one_once(monkeypatch, tmp_path):
+    binary = tmp_path / "cache" / "bin" / "ruff"
+    binary.parent.mkdir(parents=True)
+    binary.write_text("")
+    runs = []
+
+    def run(command, **options):
+        runs.append((command, options))
+        return SimpleNamespace(exit_code=0, out=f"{binary}\n", err="")
+
+    _no_ruff(monkeypatch, tmp_path, "/bin/uv")
+    monkeypatch.setattr(ruff_tool.process, "run", run)
+    assert ruff_tool.ruff_path(str(tmp_path)) == str(binary)
+    assert ruff_tool.ruff_path(str(tmp_path)) == str(binary)
+    assert len(runs) == 1
+    command, options = runs[0]
+    assert command[:3] == ["/bin/uv", "run", "--no-project"]
+    assert ruff_tool.UV_RUFF in command
+    assert options["read_write"] == (ruff_tool.uv_cache(), ruff_tool.uv_interpreters())
+
+
+def test_without_ruff_or_uv_the_error_says_how_to_install(monkeypatch, tmp_path):
+    _no_ruff(monkeypatch, tmp_path, None)
+    with pytest.raises(ToolMissing, match="pip install ruff"):
+        ruff_tool.ruff_path(str(tmp_path))
+
+
+def test_a_failed_uv_fetch_is_not_kept(monkeypatch, tmp_path):
+    _no_ruff(monkeypatch, tmp_path, "/bin/uv")
+    monkeypatch.setattr(
+        ruff_tool.process,
+        "run",
+        lambda command, **options: SimpleNamespace(exit_code=2, out="", err="offline"),
+    )
+    with pytest.raises(ToolMissing):
+        ruff_tool.ruff_path(str(tmp_path))
+    assert ruff_tool._uv_ruff == []

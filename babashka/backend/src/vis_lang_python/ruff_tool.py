@@ -19,6 +19,8 @@ from vis_lang_interface import (
     process,
 )
 
+from vis_lang_python.caches import uv_cache, uv_interpreters
+
 SUFFIXES = (".py", ".pyi")
 INSTALL_HINT = "install it with `pip install ruff`, or add it to the project."
 # Ruff reports no severity. These families are real defects rather than style:
@@ -28,6 +30,10 @@ ERROR_PREFIXES = ("E9", "F6", "F7", "F8")
 SYNTAX_ERROR = "invalid-syntax"
 # Ruff calls text read on stdin `-`; findings for it are reported under this name.
 STDIN = "<stdin>"
+# The ruff that uv fetches when no other is installed, as pyproject.toml requires.
+UV_RUFF = "ruff>=0.14"
+_FIND_RUFF = "from ruff.__main__ import find_ruff_bin; print(find_ruff_bin())"
+_uv_ruff = []
 
 
 def ruff_path(root):
@@ -48,7 +54,42 @@ def ruff_path(root):
 
         return str(find_ruff_bin())
     except (ImportError, FileNotFoundError):
-        return process.tool_path("ruff", INSTALL_HINT)
+        pass
+    return uv_ruff(root) or process.tool_path("ruff", INSTALL_HINT)
+
+
+def uv_ruff(root):
+    """The ruff binary in uv's cache, or None without uv.
+
+    A package worker installs no programs, so its own ruff is not there. uv,
+    which the extension may run, fetches ruff into its cache once, and this
+    process keeps the path.
+    """
+    if _uv_ruff and Path(_uv_ruff[0]).is_file():
+        return _uv_ruff[0]
+    uv = shutil.which("uv")
+    if not uv:
+        return None
+    done = process.run(
+        [
+            uv,
+            "run",
+            "--no-project",
+            "--quiet",
+            "--with",
+            UV_RUFF,
+            "python",
+            "-c",
+            _FIND_RUFF,
+        ],
+        cwd=root,
+        read_write=(uv_cache(), uv_interpreters()),
+    )
+    found = done.out.strip().splitlines()[-1:] if done.exit_code == 0 else []
+    if not found or not Path(found[0]).is_file():
+        return None
+    _uv_ruff[:] = found
+    return found[0]
 
 
 def format_files(paths, root, *, is_written=False):
