@@ -177,6 +177,7 @@ def _no_ruff(monkeypatch, tmp_path, uv):
     monkeypatch.setattr(
         ruff_tool.shutil, "which", lambda name: uv if name == "uv" else None
     )
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "python"))
     monkeypatch.setitem(sys.modules, "ruff.__main__", None)
     monkeypatch.setattr(ruff_tool, "_uv_ruff", [])
 
@@ -220,3 +221,18 @@ def test_a_failed_uv_fetch_is_not_kept(monkeypatch, tmp_path):
     with pytest.raises(ToolMissing):
         ruff_tool.ruff_path(str(tmp_path))
     assert ruff_tool._uv_ruff == []
+
+
+def test_jailed_worker_uses_bundled_uv_and_the_childs_ruff_path(monkeypatch, tmp_path):
+    _no_ruff(monkeypatch, tmp_path, None)
+    bundled = tmp_path / ("Scripts/uv.exe" if ruff_tool.os.name == "nt" else "uv")
+    bundled.parent.mkdir(exist_ok=True)
+    bundled.touch()
+    child_path = tmp_path / "visible-only-inside-the-child" / "ruff"
+
+    def run(command, **options):
+        assert command[0] == str(bundled)
+        return SimpleNamespace(exit_code=0, out=str(child_path), err="")
+
+    monkeypatch.setattr(ruff_tool.process, "run", run)
+    assert ruff_tool.ruff_path(str(tmp_path)) == str(child_path)

@@ -8,7 +8,9 @@ extension installs is used, so the tools still work in a bare directory.
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import sys
 from pathlib import Path
 
 from vis_lang_interface import (
@@ -69,7 +71,13 @@ def uv_ruff(root):
         return _uv_ruff[0]
     uv = shutil.which("uv")
     if not uv:
-        return None
+        # Packaged Python ships uv next to its interpreter. The jailed worker
+        # can have an empty PATH even when the runtime includes this program.
+        prefix = Path(sys.executable).parent
+        bundled = prefix / ("Scripts/uv.exe" if os.name == "nt" else "uv")
+        if not bundled.is_file():
+            return None
+        uv = str(bundled)
     done = process.run(
         [
             uv,
@@ -79,6 +87,7 @@ def uv_ruff(root):
             "--with",
             UV_RUFF,
             "python",
+            "-I",
             "-c",
             _FIND_RUFF,
         ],
@@ -86,7 +95,9 @@ def uv_ruff(root):
         read_write=(uv_cache(), uv_interpreters()),
     )
     found = done.out.strip().splitlines()[-1:] if done.exit_code == 0 else []
-    if not found or not Path(found[0]).is_file():
+    # The shell runs both uv and ruff. Its cache can be invisible from the
+    # extension worker, even when the shell confirmed the binary exists.
+    if not found or not Path(found[0]).is_absolute():
         return None
     _uv_ruff[:] = found
     return found[0]
