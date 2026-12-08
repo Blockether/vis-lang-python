@@ -1,2 +1,2 @@
 # Use the wheel from the vis-lang-interface revision in pyproject.toml.
-vis-lang-interface==5.3.2 --hash=sha256:fe5866ba384313a223a6ca0bacb8d306779452f43dc1eea2601adb45f2b863e8
+vis-lang-interface==5.3.3 --hash=sha256:819c05b8f0caa91ddb829d0fa88dabd8c1187bb5de8414e042b5126cbedf9c27
