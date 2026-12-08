@@ -771,14 +771,14 @@ def _kept(cwd: str) -> _Repl | None:
     except ValueError:
         words = []
     cmd = words[1:-4]
-    place = _kept_directory(command)
-    requests = os.path.join(place or "", "requests")
-    answers = os.path.join(place or "", "answers")
+    place = _kept_directory(command) or ""
+    requests = os.path.join(place, "requests")
+    answers = os.path.join(place, "answers")
     if (
         words[:1] != ["exec"]
         or len(cmd) < 3
         or cmd[-2:] != ["-c", LOADER]
-        or not os.path.isabs(place or "")
+        or not os.path.isabs(place)
         or words[-4:]
         != [f"3<>{requests}", f"4<>{answers}", f"<{requests}", f">{answers}"]
         or not shell.cwd
