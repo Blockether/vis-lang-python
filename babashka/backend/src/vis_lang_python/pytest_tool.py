@@ -117,7 +117,7 @@ def run(
         if max_failures:
             options.append(f"--maxfail={max_failures}")
         # The coverage data stays in the private directory; only the JSON report
-        # goes to the project, where graphify reads it.
+        # goes to the project.
         env = (
             {"COVERAGE_FILE": str(Path(workspace) / ".coverage")} if coverage else None
         )
