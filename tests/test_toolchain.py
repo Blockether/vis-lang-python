@@ -1,10 +1,9 @@
 """A confined run may execute the toolchain that the person installed at home."""
 
 import os
-import types
 from pathlib import Path
 
-from blockether import vis
+import pytest
 
 from vis_lang_python import toolchain
 
@@ -16,31 +15,31 @@ def _program(directory, name):
     return path
 
 
+@pytest.fixture(autouse=True)
+def no_system_toolchain(monkeypatch):
+    monkeypatch.setattr(toolchain, "_extra_python_dirs", lambda: ())
+
+
 def test_a_program_and_the_file_it_links_to_are_granted(tmp_path, monkeypatch):
     (tmp_path / "install").mkdir()
-    real = _program(tmp_path / "install", "vis-agent-0.2")
+    real = _program(tmp_path / "install", "uv-0.9")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "vis-agent").symlink_to(real)
+    (bin_dir / "uv").symlink_to(real)
     monkeypatch.setenv("PATH", str(bin_dir))
     assert toolchain.toolchain_paths() == (
-        str(bin_dir / "vis-agent"),
+        str(bin_dir / "uv"),
         os.path.realpath(real),
     )
 
 
-# Regression, Blockether/vis#479: the jail must let the extension execute the
-# program that starts Vis, also when it is not `vis-agent` on PATH.
-def test_the_program_that_starts_vis_is_granted_off_path(tmp_path, monkeypatch):
-    program = _program(tmp_path, "vis")
-    named = types.SimpleNamespace(
-        launcher=(str(program), "-Duser.home=/home/x"), shared_packages=tmp_path
-    )
-    monkeypatch.setattr(vis.python, "runtime", lambda: named)
+def test_a_python_installed_off_path_is_granted(tmp_path, monkeypatch):
+    real = _program(tmp_path, "python3.14")
+    linked = tmp_path / "python3"
+    linked.symlink_to(real)
+    monkeypatch.setattr(toolchain, "_extra_python_dirs", lambda: (tmp_path,))
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    assert toolchain.toolchain_paths() == toolchain.grantable(
-        [str(program), os.path.realpath(program)]
-    )
+    assert toolchain.toolchain_paths() == (str(linked), os.path.realpath(real))
 
 
 def test_no_program_on_path_gives_no_grant(tmp_path, monkeypatch):

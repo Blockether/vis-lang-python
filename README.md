@@ -57,23 +57,15 @@ print(result.diagnostics)
 
 ## Configuration
 
-To run tests and the REPL in a shared environment, set this in the project's `vis.yml`:
-
-```yaml
-python:
-  environment: shared
-```
-
-In the Python runtime, this selects Vis shared Python packages. In Babashka, uv
-creates a separate Python 3.12 environment in the extension state directory.
-Projects that select `shared` reuse that environment and its packages. They do
-not use Vis Python. Start the REPL to install the project's declared dependencies
-before you run tests. Add pytest and, for coverage, coverage.py to those dependencies.
+The REPL and tests use your project's Python environment, or system Python 3.12 or newer.
+Remove `python.environment: shared` from `vis.yml`: the tools use the project `.venv`
+when present. Install uv on `PATH` to let the REPL sync project dependencies. Add pytest
+and, for coverage, coverage.py to your project's dependencies.
 
 ## Development
 
 ```bash
-vis-agent python -m pytest tests -q
+python -m pytest tests -q
 cd babashka && bb test
 ```
 

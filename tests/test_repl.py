@@ -7,12 +7,11 @@ import subprocess
 import sys
 import threading
 import time
-import types
 
 import pytest
 from blockether import vis
 
-from vis_lang_python import environment, repl
+from vis_lang_python import repl
 from vis_lang_python.tools import PythonTools
 
 
@@ -361,68 +360,36 @@ def test_a_kept_repl_without_its_rendezvous_is_replaced(project, monkeypatch):
     assert tools.repl_eval("6 * 7", cwd=cwd).value == "42"
 
 
-# Regression, Blockether/vis#379: `python.environment: shared` must select the
-# shared interpreter, and say how to fix a missing `vis-agent`.
-def test_a_shared_environment_selects_vis_agent(tmp_path, monkeypatch):
-    (tmp_path / "uv.lock").write_text("")
+def test_local_venv_wins_over_launchers_without_resolving_its_symlink(
+    tmp_path, monkeypatch
+):
+    python = tmp_path / ".venv/bin/python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    (tmp_path / "uv.lock").touch()
     monkeypatch.setattr(repl.shutil, "which", lambda name: f"/bin/{name}")
-    assert repl.detect_command(str(tmp_path)) == ["uv", "run", "python"]
-    assert repl.detect_command(str(tmp_path), shared=True) == [
-        "/bin/vis-agent",
-        "python",
-        "--shared",
-    ]
-    # A kept REPL of either environment is found again after a restart.
-    assert [command[0] for command in repl._kept_commands(str(tmp_path))] == [
-        "uv",
-        "/bin/vis-agent",
-    ]
+    assert repl.detect_command(str(tmp_path)) == [str(python)]
 
 
-def test_a_shared_environment_without_vis_agent_names_the_fix(tmp_path, monkeypatch):
-    monkeypatch.setattr(repl.shutil, "which", lambda name: None)
-    with pytest.raises(RuntimeError, match="vis-agent is not on PATH"):
-        repl.detect_command(str(tmp_path), shared=True)
-
-
-# A container without Python made every REPL start fail with "command not found",
-# while the Vis in it has a Python.
-def test_a_machine_without_python_runs_the_python_of_vis(tmp_path, monkeypatch):
-    launcher = ("/opt/vis/vis-agent",)
-    named = types.SimpleNamespace(launcher=launcher, shared_packages=tmp_path)
-    monkeypatch.setattr(vis.python, "runtime", lambda: named)
-    monkeypatch.setattr(repl.shutil, "which", lambda name: None)
-    assert repl.detect_command(str(tmp_path)) == [*launcher, "python", "--shared"]
+@pytest.mark.parametrize(
+    ("lock", "tool"), [("poetry.lock", "poetry"), ("uv.lock", "uv")]
+)
+def test_a_project_launcher_wins_over_system_python(tmp_path, monkeypatch, lock, tool):
+    (tmp_path / lock).touch()
     monkeypatch.setattr(repl.shutil, "which", lambda name: f"/bin/{name}")
-    assert repl.detect_command(str(tmp_path)) == ["python3"]
+    assert repl.detect_command(str(tmp_path)) == [f"/bin/{tool}", "run", "python"]
 
 
-# Regression, Blockether/vis#479: Vis is not always `vis-agent` on PATH. It can
-# be a native binary in a container or a JVM. The host names its launcher.
-def test_the_launcher_that_vis_names_is_used_off_path(tmp_path, monkeypatch):
-    launcher = ("/opt/vis/java", "-cp", "/opt/vis/vis.jar", "clojure.main")
-    named = types.SimpleNamespace(
-        launcher=launcher, shared_packages=tmp_path / "packages"
-    )
-    monkeypatch.setattr(vis.python, "runtime", lambda: named)
-    monkeypatch.setattr(repl.shutil, "which", lambda name: None)
-    shared = repl.detect_command(str(tmp_path), shared=True)
-    assert shared == [*launcher, "python", "--shared"]
-    # A JVM starts for seconds without output: it gets the launcher's patience.
-    assert repl._is_launcher(shared)
-    assert not repl._is_launcher(["/project/.venv/bin/python", "-c", "pass"])
-    assert len(repl._kept_commands(str(tmp_path))) == 2
-    assert environment.installer()[0] == (*launcher, "python", "uv")
-    assert environment.installer(shared=True)[0] == (
-        *launcher,
-        "python",
-        "--shared",
-        "uv",
-    )
-    assert environment.shared_packages() == tmp_path / "packages"
+def test_missing_system_python_names_the_requirement(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(repl.toolchain, "_extra_python_dirs", lambda: ())
+    with pytest.raises(
+        repl.process.ToolMissing, match="Python 3.12 or newer is required"
+    ):
+        repl.detect_command(str(tmp_path))
 
 
-def test_a_broken_virtualenv_start_names_both_fixes():
+def test_a_broken_virtualenv_start_names_the_fix():
     tail = "error: Project virtual environment directory `.venv` cannot be used because it is not a valid Python environment"
     assert "uv sync" in repl.environment_hint(tail)
     assert repl.environment_hint("ModuleNotFoundError: x") == ""
@@ -514,3 +481,22 @@ def test_no_idle_limit_keeps_the_repl(tmp_path):
             driver.wait(timeout=1)
     finally:
         driver.kill()
+
+
+def test_system_python_skips_old_path_python_and_resolves_links(tmp_path, monkeypatch):
+    system = tmp_path / "usr" / "bin"
+    homebrew = tmp_path / "homebrew" / "bin"
+    system.mkdir(parents=True)
+    homebrew.mkdir(parents=True)
+    stale = system / "python3"
+    stale.write_text("#!/bin/sh\nexit 1\n")
+    stale.chmod(0o755)
+    current = homebrew / "python3.14"
+    current.write_text("#!/bin/sh\nexit 0\n")
+    current.chmod(0o755)
+    (homebrew / "python3").symlink_to(current)
+    monkeypatch.setenv("PATH", str(system))
+    monkeypatch.setattr(
+        "vis_lang_python.toolchain._extra_python_dirs", lambda: (homebrew,)
+    )
+    assert repl.detect_command(str(tmp_path)) == [str(current.resolve())]

@@ -2,13 +2,9 @@
 
 A REPL start installs what the project declares, so that the interpreter sees
 the packages that the files name. `pyproject.toml` wins over `requirements.txt`.
-The installer is the uv that Vis ships (`vis-agent python uv`), and a `uv` on
-PATH only when the process has no Vis. Vis itself says where it is, so it does
-not need to be on PATH. With `python.environment: shared`, the packages go to
-Vis shared packages and no `.venv` is made.
+The installer is uv on PATH. It installs into the project's environment.
 
-An installation costs a process, and Vis can take seconds to start. So a
-successful installation leaves a stamp: a digest of the dependency files and of
+A successful installation leaves a stamp: a digest of the dependency files and of
 the distributions in the environment. While both stay the same, the next start
 runs no installer at all.
 """
@@ -47,7 +43,7 @@ HASHED_BYTES = 4 * 1024 * 1024
 """Files up to this size count by content, larger ones by size and time."""
 
 PRINT_EXECUTABLE = "import sys; print(sys.executable)"
-NO_INSTALLER = "found no Vis, and uv is not on PATH"
+NO_INSTALLER = "uv is not on PATH; install uv to sync project dependencies"
 REMADE = "the `.venv` had no interpreter, so uv made it again"
 ENSURE_PIP = ("-m", "ensurepip", "--default-pip")
 NO_PIP = "pip was not added"
@@ -161,22 +157,14 @@ def is_uv_marked(root: Path, tables: dict | None = None) -> bool:
     return isinstance(tool, dict) and isinstance(tool.get("uv"), dict)
 
 
-def installer(shared: bool = False) -> tuple[tuple[str, ...], str]:
-    """The argv prefix of the uv to install with, and its name for people.
-
-    The uv that Vis ships comes first, through the launcher that Vis names. A
-    `uv` on PATH serves a project environment only when the process has no Vis.
-    Shared packages have no other installer than Vis itself.
-    """
-    found = process.vis_python()
-    if found.is_available:
-        return tuple(found.uv(shared=shared)), "uv from Vis"
-    if not shared and shutil.which("uv"):
-        return ("uv",), "uv from PATH"
+def installer() -> tuple[tuple[str, ...], str]:
+    """The reviewed uv on PATH, run directly in the Vis jail."""
+    if uv := shutil.which("uv"):
+        return (os.path.abspath(uv),), "uv from PATH"
     return (), ""
 
 
-def _plan(root: Path, shared: bool) -> _Plan | None:
+def _plan(root: Path) -> _Plan | None:
     """What to install for `root`, or None when it declares nothing.
 
     A `pyproject.toml` counts when it declares dependencies: a `[project]` table,
@@ -200,7 +188,7 @@ def _plan(root: Path, shared: bool) -> _Plan | None:
         kind = "pyproject"
     else:
         return None
-    uv, tool = installer(shared)
+    uv, tool = installer()
     return _Plan(kind, uv, tool, sources if kind == "pyproject" and not marked else ())
 
 
@@ -288,7 +276,7 @@ def _requirement_files(root: Path) -> list[Path]:
     return files
 
 
-def _inputs(root: Path, plan: _Plan, shared: bool) -> str:
+def _inputs(root: Path, plan: _Plan) -> str:
     files = (
         _project_files(root) if plan.kind == "pyproject" else _requirement_files(root)
     )
@@ -296,7 +284,7 @@ def _inputs(root: Path, plan: _Plan, shared: bool) -> str:
     return _digest(
         [
             STAMP_VERSION,
-            "shared" if shared else "project",
+            "project",
             plan.kind,
             [[path, mark] for path, mark in marks if mark is not None],
         ]
@@ -309,12 +297,12 @@ def _root(cwd: str) -> Path:
     return Path(os.path.realpath(os.path.expanduser(str(cwd))))
 
 
-def inputs(cwd: str, *, shared: bool = False) -> str:
+def inputs(cwd: str) -> str:
     """The digest of the dependency files that `cwd` declares, or "" when it
     declares nothing to install. No process runs."""
     root = _root(cwd)
-    plan = _plan(root, shared)
-    return _inputs(root, plan, shared) if plan else ""
+    plan = _plan(root)
+    return _inputs(root, plan) if plan else ""
 
 
 def _distributions(directory: Path):
@@ -330,16 +318,8 @@ def _distributions(directory: Path):
         return None
 
 
-def shared_packages() -> Path:
-    """The directory of Vis shared packages, as the Vis that hosts this process
-    names it."""
-    return process.vis_python().shared_packages
-
-
-def _state(python: tuple[str, ...], shared: bool) -> str:
+def _state(python: tuple[str, ...]) -> str:
     """The digest of the environment that `python` runs in."""
-    if shared:
-        return _digest(["shared", list(python), _distributions(shared_packages())])
     home = Path(python[0]).parent.parent
     packages = sorted(home.glob("lib/python*/site-packages"))
     return _digest(
@@ -351,12 +331,10 @@ def _state(python: tuple[str, ...], shared: bool) -> str:
     )
 
 
-def _versions(python: tuple[str, ...], shared: bool) -> dict[str, str]:
+def _versions(python: tuple[str, ...]) -> dict[str, str]:
     """The version of each distribution in the environment that `python` runs
     in. Empty when no environment is there."""
-    if shared:
-        directories = [shared_packages()]
-    elif len(python) == 1:
+    if len(python) == 1:
         home = Path(python[0]).parent.parent
         directories = sorted(home.glob("lib/python*/site-packages"))
     else:
@@ -390,8 +368,8 @@ def _is_usable(python: tuple[str, ...]) -> bool:
     return bool(python) and os.path.isfile(python[0]) and os.access(python[0], os.X_OK)
 
 
-def _stamp_file(root: Path, shared: bool) -> Path:
-    key = _digest([os.path.realpath(root), "shared" if shared else "project"])[:24]
+def _stamp_file(root: Path) -> Path:
+    key = _digest([os.path.realpath(root), "project"])[:24]
     return Path(sync_stamps()) / f"{key}.json"
 
 
@@ -459,7 +437,7 @@ def _save_failure_log(output: list[str]) -> str:
 
 
 def _steps(
-    root: Path, plan: _Plan, shared: bool, upgrade: bool = False
+    root: Path, plan: _Plan, upgrade: bool = False
 ) -> tuple[list[tuple[str, ...]], tuple[str, ...], bool]:
     """The installer commands for `plan`, the interpreter they prepare, and
     whether the first command makes the `.venv`. The interpreter is empty when
@@ -467,18 +445,6 @@ def _steps(
     that the files allow, and not the ones that are installed or locked."""
     uv = plan.uv
     newest = ("--upgrade",) if upgrade else ()
-    if shared:
-        launcher = uv[:-1]
-        if plan.kind == "requirements":
-            install = (*uv, "pip", "install", *newest, "-r", "requirements.txt")
-            return [install], launcher, False
-        if plan.sources:
-            # `uv sync` would write a `uv.lock` into a project that uv does not own.
-            return [(*uv, "pip", "install", *newest, *plan.sources)], launcher, False
-        # Vis refuses `uv sync --upgrade` for shared packages, so the lock is
-        # upgraded first.
-        lock = [(*uv, "lock", "--upgrade")] if upgrade else []
-        return [*lock, (*uv, "sync")], launcher, False
     if plan.kind == "pyproject":
         python = venv_python(root) if plan.sources else None
         if python:
@@ -533,16 +499,12 @@ def _add_pip(python: tuple[str, ...], root: Path, env, timeout_s) -> str:
     return f"{NO_PIP}: `python -m ensurepip` exited with status {done.exit_code}"
 
 
-def _existing(
-    root: Path, stamp: dict, shared: bool, launcher: tuple[str, ...]
-) -> tuple[str, ...]:
+def _existing(root: Path, stamp: dict) -> tuple[str, ...]:
     """The environment that exists before the installer runs, or ().
 
     It is read before the installation, because a failed installer leaves the
     empty `.venv` that it made. That one holds none of the project's packages.
     """
-    if shared:
-        return launcher
     stamped = _stamped_python(stamp)
     if _is_usable(stamped):
         return stamped
@@ -553,7 +515,6 @@ def _existing(
 def prepare(
     cwd: str,
     *,
-    shared: bool = False,
     upgrade: bool = False,
     env=None,
     timeout_s=SYNC_TIMEOUT_S,
@@ -562,7 +523,6 @@ def prepare(
 
     Args:
         cwd: The project directory.
-        shared: Install into Vis shared packages, not into a project `.venv`.
         upgrade: Install the newest versions that the files allow, also when
             nothing changed.
         env: Variables for the installer, over the ones it inherits.
@@ -573,28 +533,28 @@ def prepare(
         its `sync` carries the installer's command, exit status and last output.
     """
     root = _root(cwd)
-    plan = _plan(root, shared)
+    plan = _plan(root)
     if plan is None:
         return Environment((), Sync("none"))
     if not plan.uv:
         return Environment(
-            (), Sync("skipped", reason=NO_INSTALLER), _inputs(root, plan, shared)
+            (), Sync("skipped", reason=NO_INSTALLER), _inputs(root, plan)
         )
-    stamp_file = _stamp_file(root, shared)
+    stamp_file = _stamp_file(root)
     stamp = _read_stamp(stamp_file)
     python = _stamped_python(stamp)
     if (
         not upgrade
         and python
-        and (shared or _is_usable(python))
-        and stamp.get("inputs") == _inputs(root, plan, shared)
-        and stamp.get("state") == _state(python, shared)
+        and _is_usable(python)
+        and stamp.get("inputs") == _inputs(root, plan)
+        and stamp.get("state") == _state(python)
     ):
         return Environment(python, Sync("current", plan.tool), stamp["inputs"])
 
-    existing = _existing(root, stamp, shared, plan.uv[:-1])
-    before = _versions(existing, shared) if upgrade else {}
-    steps, python, makes_venv = _steps(root, plan, shared, upgrade)
+    existing = _existing(root, stamp)
+    before = _versions(existing) if upgrade else {}
+    steps, python, makes_venv = _steps(root, plan, upgrade)
     # What a failed installer leaves is removed, but only what this start made.
     leftovers = [
         path for path in (root / ".venv", root / "uv.lock") if not os.path.lexists(path)
@@ -608,9 +568,7 @@ def prepare(
         try:
             done = _run(command, root, env, timeout_s)
         except process.ToolMissing as ex:
-            return Environment(
-                (), Sync("skipped", reason=str(ex)), _inputs(root, plan, shared)
-            )
+            return Environment((), Sync("skipped", reason=str(ex)), _inputs(root, plan))
         except process.ToolTimeout:
             failure = Sync(
                 "failed",
@@ -668,18 +626,17 @@ def prepare(
                 path.unlink(missing_ok=True)
         return Environment(existing, failure)
     notes = [REMADE] if is_remade else []
-    changes = _changes(before, _versions(python, shared)) if upgrade else ()
+    changes = _changes(before, _versions(python)) if upgrade else ()
     if upgrade and not changes and _is_offline(env):
         notes.append(OFFLINE)
-    if not shared:
-        notes.append(_add_pip(python, root, env, timeout_s))
-    digest = _inputs(root, plan, shared)
+    notes.append(_add_pip(python, root, env, timeout_s))
+    digest = _inputs(root, plan)
     _write_stamp(
         stamp_file,
         {
             "version": STAMP_VERSION,
             "inputs": digest,
-            "state": _state(python, shared),
+            "state": _state(python),
             "python": list(python),
         },
     )

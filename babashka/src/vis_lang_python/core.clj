@@ -10,7 +10,7 @@
             [vis-lang-python.ruff :as ruff]))
 
 (def ^:private interface-spec
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@ca41333392edff33317cf770f795a3b0e80a5f46")
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@5bc977815e6c7c32ed2b422c08c4db9e7540e825")
 
 (defn- fail! [message] (throw (ex-info message {})))
 
@@ -37,7 +37,7 @@
 
 (defn- backend-command []
   (let [bridge (or (io/resource "bridge.py") (fail! "The Python tool backend is incomplete."))]
-    (into (uv-command) ["--with" interface-spec "--with" "vis-agent==0.8.14"
+    (into (uv-command) ["--with" interface-spec
                         "python" "-I" "-u" (str (io/file bridge))])))
 
 (def ^:private cache-env-names

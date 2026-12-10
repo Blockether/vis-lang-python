@@ -1,7 +1,7 @@
 {:paths ["src" "backend"]
  :deps {com.blockether/vis-lang-interface
         {:git/url "https://github.com/Blockether/vis-lang-interface.git"
-         :git/sha "4f886a644a631825fb68e009248768e86ae826d9"
+         :git/sha "5bc977815e6c7c32ed2b422c08c4db9e7540e825"
          :deps/root "babashka"}}
  :tasks {test {:extra-paths ["test" "test/resources"]
                :requires ([vis-lang-python.test-runner :as runner])

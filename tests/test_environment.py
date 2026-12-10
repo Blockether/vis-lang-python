@@ -64,7 +64,7 @@ class Installer:
         exit_code = 1 if self.fails and self.fails in command else self.exit_code
         # The index has a newer version than a start without `--upgrade` keeps.
         dep = "dep-2.0" if "--upgrade" in command else "dep-1.0"
-        if exit_code == 0 and "--shared" not in command:
+        if exit_code == 0:
             if "ensurepip" in command:
                 self.install(Path(command[0]), "pip-1.0")
             elif "venv" in command:
@@ -81,7 +81,7 @@ class Installer:
 @pytest.fixture
 def uv(tmp_path, monkeypatch):
     fake = Installer(tmp_path)
-    monkeypatch.setattr(environment, "installer", lambda shared=False: (("uv",), "uv"))
+    monkeypatch.setattr(environment, "installer", lambda: (("uv",), "uv"))
     monkeypatch.setattr(environment, "_run", fake)
     return fake
 
@@ -142,8 +142,7 @@ def test_a_project_without_dependency_files_installs_nothing(tmp_path, uv):
     # A Poetry project is not uv's, also on a machine without `poetry`.
     (tmp_path / "pyproject.toml").write_text(PROJECT)
     (tmp_path / "poetry.lock").write_text("")
-    for shared in (False, True):
-        assert environment.prepare(str(tmp_path), shared=shared).sync.state == "none"
+    assert environment.prepare(str(tmp_path)).sync.state == "none"
     assert uv.commands == []
 
 
@@ -538,37 +537,6 @@ def test_a_kept_repl_is_found_when_the_files_select_another_interpreter(tmp_path
         tools.repl_stop(cwd=cwd)
 
 
-def test_shared_packages_get_the_dependencies_and_no_environment(tmp_path, monkeypatch):
-    fake = Installer(tmp_path)
-    monkeypatch.setattr(environment, "_run", fake)
-    monkeypatch.setattr(environment.shutil, "which", lambda name: f"/bin/{name}")
-    launcher = process.VisPython(("/bin/vis-agent",), tmp_path / "vis/python/packages")
-    monkeypatch.setattr(process, "vis_python", lambda: launcher)
-    (tmp_path / "requirements.txt").write_text("six\n")
-    ready = environment.prepare(str(tmp_path), shared=True)
-    assert ready.python == ("/bin/vis-agent", "python", "--shared")
-    (tmp_path / "pyproject.toml").write_text(PROJECT)
-    environment.prepare(str(tmp_path), shared=True)
-    assert [" ".join(command) for command in fake.commands] == [
-        "/bin/vis-agent python --shared uv pip install -r requirements.txt",
-        # `uv sync` would write a `uv.lock` into a project that uv does not own.
-        "/bin/vis-agent python --shared uv pip install -r pyproject.toml",
-    ]
-    (tmp_path / "uv.lock").write_text("")
-    environment.prepare(str(tmp_path), shared=True)
-    assert fake.commands[-1][-1] == "sync"
-    assert not (tmp_path / ".venv").exists()
-    done = len(fake.commands)
-    assert environment.prepare(str(tmp_path), shared=True).sync.state == "current"
-    # Another tool changed shared packages: this project is checked again.
-    (tmp_path / "vis" / "python" / "packages" / "other-1.0.dist-info").mkdir(
-        parents=True
-    )
-    assert environment.prepare(str(tmp_path), shared=True).sync.state == "installed"
-    assert len(fake.commands) == done + 1
-
-
-# Blockether/vis#480: `python -m pip install` must work in the REPL, also offline.
 def test_the_environment_gets_the_pip_of_its_own_python(tmp_path, uv):
     # uv's own seed asks the index. The Python of the environment carries a pip.
     (tmp_path / "requirements.txt").write_text("six\n")
@@ -642,34 +610,6 @@ def test_an_upgrade_that_changes_nothing_says_so(tmp_path, uv, monkeypatch):
     )
 
 
-def test_an_upgrade_of_shared_packages_keeps_the_environment_of_the_person(
-    tmp_path, monkeypatch
-):
-    fake = Installer(tmp_path)
-    monkeypatch.setattr(environment, "_run", fake)
-    monkeypatch.setattr(environment.shutil, "which", lambda name: f"/bin/{name}")
-    monkeypatch.setenv("VIS_HOME", str(tmp_path / "vis"))
-    (tmp_path / ".venv").mkdir()
-    (tmp_path / ".venv" / "notes.txt").write_text("mine")
-    (tmp_path / "requirements.txt").write_text("six\n")
-    environment.prepare(str(tmp_path), shared=True, upgrade=True)
-    (tmp_path / "pyproject.toml").write_text(PROJECT)
-    environment.prepare(str(tmp_path), shared=True, upgrade=True)
-    (tmp_path / "uv.lock").write_text("")
-    fake.fails = "sync"
-    failed = environment.prepare(str(tmp_path), shared=True, upgrade=True)
-    assert failed.sync.state == "failed"
-    shared = "/bin/vis-agent python --shared uv"
-    assert [" ".join(command) for command in fake.commands] == [
-        f"{shared} pip install --upgrade -r requirements.txt",
-        f"{shared} pip install --upgrade -r pyproject.toml",
-        # Vis refuses `uv sync --upgrade` for shared packages.
-        f"{shared} lock --upgrade",
-        f"{shared} sync",
-    ]
-    assert (tmp_path / ".venv" / "notes.txt").read_text() == "mine"
-
-
 def test_an_upgrade_is_refused_under_a_live_repl(tmp_path, uv):
     (tmp_path / "requirements.txt").write_text("six\n")
     tools, cwd = PythonTools(), str(tmp_path)
@@ -692,18 +632,15 @@ def test_an_upgrade_is_refused_under_a_live_repl(tmp_path, uv):
         tools.repl_stop(cwd=cwd)
 
 
-def test_the_uv_of_vis_comes_before_the_uv_on_path(tmp_path, monkeypatch):
+def test_project_sync_uses_only_the_uv_on_path(tmp_path, monkeypatch):
     found = {"vis-agent": "/opt/vis-agent", "uv": "/usr/bin/uv"}
     monkeypatch.setattr(environment.shutil, "which", found.get)
-    assert environment.installer()[0] == ("/opt/vis-agent", "python", "uv")
-    del found["vis-agent"]
-    assert environment.installer()[0] == ("uv",)
-    assert environment.installer(shared=True)[0] == ()
+    assert environment.installer() == (("/usr/bin/uv",), "uv from PATH")
     del found["uv"]
     (tmp_path / "requirements.txt").write_text("six\n")
     sync = environment.prepare(str(tmp_path)).sync
     assert environment.describe(sync) == (
-        "dependencies NOT installed: found no Vis, and uv is not on PATH"
+        "dependencies NOT installed: uv is not on PATH; install uv to sync project dependencies"
     )
 
 
@@ -726,16 +663,9 @@ def _wheel(directory: Path) -> Path:
 
 @pytest.fixture
 def real_uv(monkeypatch):
-    """The uv on PATH, without the seconds that `vis-agent` takes to start."""
-    uv = shutil.which("uv")
-    if not uv:
+    """Use the real uv against a wheel with no network access."""
+    if not shutil.which("uv"):
         pytest.skip("uv is not on PATH")
-    which = shutil.which
-    monkeypatch.setattr(
-        environment.shutil,
-        "which",
-        lambda name: None if name == "vis-agent" else which(name),
-    )
     monkeypatch.setenv("UV_OFFLINE", "1")
 
 

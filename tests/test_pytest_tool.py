@@ -148,70 +148,19 @@ def test_nested_classes_name_a_failure_and_a_missing_line_stays_unknown():
     assert failure.message == "failed on setup with fixture 'db' not found"
 
 
-# A sealed benchmark task: its Python 3.12 had the packages of the product and no
-# pytest, and the shared Python of Vis had pytest and not those packages. Tests ran
-# with the shared one and failed on `import confluent_kafka`.
-def test_a_sealed_project_without_pytest_borrows_it_and_keeps_its_packages(
-    tmp_path, monkeypatch
-):
+def test_a_sealed_project_without_pytest_reports_the_missing_dependency(tmp_path):
     shutil.rmtree(tmp_path / ".venv")
-    system = shutil.which("python3")
-    supported = "import sys; sys.exit(sys.version_info < (3, 10))"
-    if not system or subprocess.run([system, "-c", supported]).returncode:
-        pytest.skip("no system python3 that this pytest supports")
-    home = tmp_path / ".venv"
-    subprocess.run([system, "-m", "venv", "--without-pip", str(home)], check=True)
-    site = next((home / "lib").glob("python*/site-packages"))
-    (site / "only_in_project.py").write_text("VALUE = 7\n")
-    lender = Path(pytest.__file__).parent.parent
-    other = next(
-        entry.name
-        for entry in sorted(lender.iterdir())
-        if (entry / "__init__.py").is_file()
-        and entry.name not in pytest_tool.RUNNER_PACKAGES
+    subprocess.run(
+        [sys.executable, "-m", "venv", "--without-pip", str(tmp_path / ".venv")],
+        check=True,
     )
-    monkeypatch.setattr(
-        pytest_tool.process,
-        "vis_python",
-        lambda: SimpleNamespace(shared_packages=lender),
-    )
-    (tmp_path / "test_it.py").write_text(
-        "import importlib.util\n\nimport only_in_project\n\n\n"
-        "def test_the_project_package():\n    assert only_in_project.VALUE == 7\n\n\n"
-        "def test_no_other_package_of_vis():\n"
-        f"    assert importlib.util.find_spec({other!r}) is None\n"
-    )
-    with pytest.raises(pytest_tool.process.ToolMissing):
-        pytest_tool.run(root=str(tmp_path), timeout_s=120)
-    result = pytest_tool.run(root=str(tmp_path), timeout_s=120, can_sync=False)
-    assert (result.total, result.passed) == (2, 2)
-    assert pytest_tool.BORROWED_NOTE in result.output
+    with pytest.raises(
+        pytest_tool.process.ToolMissing, match="pytest is not installed"
+    ):
+        pytest_tool.run(root=str(tmp_path), timeout_s=120, can_sync=False)
 
 
-# Regression, Blockether/vis#379: vis.yml set `python.environment: shared`, but
-# pytest still ran through `uv run` and a broken `.venv` stopped it.
-def test_a_shared_environment_runs_pytest_through_vis_agent(tmp_path, monkeypatch):
-    (tmp_path / "uv.lock").write_text("")
-    seen = {}
-
-    def fake_run(command, **options):
-        seen["command"] = command
-        Path(command[-1].split("=", 1)[1]).write_text(REPORT, encoding="utf-8")
-        return SimpleNamespace(out="", err="", duration_ms=1, exit_code=0)
-
-    monkeypatch.setattr(pytest_tool.process, "run", fake_run)
-    monkeypatch.setattr("shutil.which", lambda name: f"/bin/{name}")
-    pytest_tool.run(root=str(tmp_path), shared=True)
-    assert seen["command"][:5] == [
-        "/bin/vis-agent",
-        "python",
-        "--shared",
-        "-m",
-        "pytest",
-    ]
-
-
-def test_a_broken_virtualenv_names_both_fixes(tmp_path, monkeypatch):
+def test_a_broken_virtualenv_names_the_fix(tmp_path, monkeypatch):
     # Blockether/vis#379: uv's own message reached the user without a next step.
     broken = (
         "error: Project virtual environment directory `.venv` cannot be used"
@@ -227,7 +176,6 @@ def test_a_broken_virtualenv_names_both_fixes(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError) as failure:
         pytest_tool.run(root=str(tmp_path))
     assert "uv sync" in str(failure.value)
-    assert "python: {environment: shared}" in str(failure.value)
 
 
 SOURCE = """def sign(x):

@@ -1,7 +1,7 @@
 """The programs a confined Python run starts, and the files they resolve to.
 
 A jailed child reads only the system directories, its workspace and the
-directories that it is granted. Launchers such as `vis-agent` and `uv` are often
+directories that it is granted. Launchers such as `uv` and Poetry are often
 installed under the person's home, for example in `~/.local/bin`. The jail then
 refuses to execute them. The extension declares these exact files as read-only
 toolchain grants. The host checks each grant and gives it only to this
@@ -11,11 +11,13 @@ extension's own processes, not to the agent sandbox.
 from __future__ import annotations
 
 import os
+import re
 import shutil
+from pathlib import Path
 
 from vis_lang_interface import process
 
-COMMANDS = ("vis-agent", "uv", "poetry", "python3", "python", "ruff")
+COMMANDS = ("uv", "poetry", "ruff")
 """Programs that a REPL, a test run or a lint run can start."""
 
 
@@ -61,20 +63,75 @@ def grantable(paths, *, existing: bool = True) -> tuple[str, ...]:
     return tuple(kept)
 
 
+def _extra_python_dirs() -> tuple[Path, ...]:
+    """Installer locations that launchd does not put on PATH."""
+    framework = Path("/Library/Frameworks/Python.framework/Versions")
+    return (
+        Path("/opt/homebrew/bin"),
+        Path("/usr/local/bin"),
+        *sorted(framework.glob("*/bin"), reverse=True),
+    )
+
+
+def _python_paths() -> tuple[Path, ...]:
+    """Executable Python 3 candidates, not an activated or backend virtualenv."""
+    found = []
+    directories = [*(Path(path) for path in os.get_exec_path()), *_extra_python_dirs()]
+    for directory in dict.fromkeys(directories):
+        if not directory.is_absolute() or (directory.parent / "pyvenv.cfg").is_file():
+            continue
+        versioned = sorted(
+            (
+                p
+                for p in directory.glob("python3.*")
+                if re.fullmatch(r"python3\.\d+", p.name)
+            ),
+            key=lambda p: int(p.suffix[1:]),
+            reverse=True,
+        )
+        for path in (directory / "python3", directory / "python3.exe", *versioned):
+            if path.is_file() and os.access(path, os.X_OK):
+                found.append(path)
+    return tuple(found)
+
+
+def system_python(cwd: str) -> str:
+    """A real path to a Python 3.12+ that can run in the Vis jail."""
+    candidates = dict.fromkeys(os.path.realpath(path) for path in _python_paths())
+    for path in candidates:
+        try:
+            probe = process.run(
+                [
+                    path,
+                    "-I",
+                    "-S",
+                    "-c",
+                    "import sys; sys.exit(sys.version_info < (3, 12))",
+                ],
+                cwd=cwd,
+                timeout_s=5,
+            )
+        except (OSError, process.ToolMissing, process.ToolTimeout):
+            continue
+        if probe.is_ok:
+            return path
+    raise process.ToolMissing(
+        "Python 3.12 or newer is required. Install python3 or create a project .venv."
+    )
+
+
 def toolchain_paths() -> tuple[str, ...]:
-    """Each program of `COMMANDS` on PATH, as found and as its links resolve.
-
-    The program that starts the Vis that hosts this process is one of them. Vis
-    names it, because it is not always `vis-agent` on PATH. The jail follows a
-    link only when it may read the link itself, so both the found path and its
-    target are kept.
-
-    Returns:
-        The files to grant read access to.
-    """
-    found: list[str] = []
-    launcher = process.vis_python().launcher
-    for path in [*launcher[:1], *(shutil.which(name) for name in COMMANDS)]:
-        if path:
-            found += [os.path.abspath(path), os.path.realpath(path)]
+    """Read grants for tools, their link targets and Python's runtime files."""
+    found = []
+    for name in COMMANDS:
+        if path := shutil.which(name):
+            found.extend((os.path.abspath(path), os.path.realpath(path)))
+    for path in _python_paths():
+        resolved = path.resolve()
+        prefix = resolved.parent.parent
+        found.extend((str(path), str(resolved)))
+        if prefix.parent.name == "Versions":
+            found.append(str(prefix))
+        else:
+            found.extend(str(p) for p in (prefix / "lib").glob("python*"))
     return grantable(found)

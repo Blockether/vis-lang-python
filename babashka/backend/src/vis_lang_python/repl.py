@@ -33,7 +33,7 @@ from pathlib import Path
 from vis_lang_interface import RuntimeGone, process, runtime
 from vis_lang_interface.process import attach_shell
 
-from vis_lang_python import environment
+from vis_lang_python import environment, toolchain
 from vis_lang_python.environment import is_uv_marked as _is_uv_project
 from vis_lang_python.environment import venv_python as _venv_python
 
@@ -66,27 +66,14 @@ def _on_sigint(signum, frame):
         raise KeyboardInterrupt
 
 
-try:
-    # Only the main thread can take signals. There SIGINT also wakes a blocking
-    # call such as time.sleep.
-    signal.signal(signal.SIGINT, _on_sigint)
-    _BY_SIGNAL = True
-except ValueError:
-    # `vis-agent python --shared` runs this file on another thread. There an
-    # asynchronous exception stops Python code, but not a blocking C call.
-    _BY_SIGNAL = False
+# The driver runs on the interpreter's main thread. SIGINT wakes blocking calls.
+signal.signal(signal.SIGINT, _on_sigint)
 
 
 def _stop_eval():
     with _gate:
-        if not _busy[0]:
-            return
-        if _BY_SIGNAL:
+        if _busy[0]:
             signal.pthread_kill(_EVAL_THREAD, signal.SIGINT)
-        else:
-            import ctypes
-            ctypes.pythonapi.PyThreadState_SetAsyncExc(
-                ctypes.c_ulong(_EVAL_THREAD), ctypes.py_object(KeyboardInterrupt))
 
 
 def _watch(path):
@@ -323,10 +310,9 @@ LAUNCHER_QUIET_S = 60.0
 """How long a launcher can stay quiet before the startup fails.
 
 `uv run` and `poetry run` install the project's packages before the interpreter
-starts. `vis-agent python --shared` prepares the embedded runtime first, which
-takes seconds. Their progress output keeps the wait open, so only silence counts."""
+starts. Their progress output keeps the wait open, so only silence counts."""
 
-LAUNCHERS = ("uv", "poetry", "vis-agent")
+LAUNCHERS = ("uv", "poetry")
 
 STARTUP_POLL_S = 0.25
 """How often a start looks at the child while it waits for the ping answer."""
@@ -372,49 +358,28 @@ def _repl_id(options, cwd: str) -> str:
     return "pyrepl:" + cwd
 
 
-SHARED_MISSING = (
-    "python.environment is shared, but vis-agent is not on PATH. Install vis-agent,"
-    " or set python.environment to project in vis.yml."
-)
 BROKEN_ENVIRONMENT = (
-    "The project's .venv is not a valid Python environment. Recreate it with"
-    " `uv sync`, or set `python: {environment: shared}` in vis.yml to run with"
-    " Vis shared packages."
+    "The project's .venv is not a valid Python environment. Recreate it with `uv sync`."
 )
 
 
-def detect_command(
-    cwd: str, *, shared: bool = False, can_sync: bool = True
-) -> list[str]:
-    """The argv PREFIX that launches a project-aware Python in `cwd`.
-
-    With `shared`, the project's `python.environment` is `shared`: the prefix is
-    `vis-agent python --shared` of the Vis that hosts this process. It imports
-    Vis shared packages and never reads `.venv`. Otherwise the first match wins, in this order: uv, Poetry, a
-    project virtualenv, the system interpreter, then the Python of Vis on a
-    machine that has none. uv needs `uv.lock` or
-    `[tool.uv]`, plus `uv` on PATH. Poetry needs `poetry.lock`, plus `poetry` on
-    PATH. With `can_sync=False`, skip launchers that can create or change the
-    project environment."""
-    if shared:
-        found = process.vis_python()
-        if not found.is_available:
-            raise RuntimeError(SHARED_MISSING)
-        return found.python(shared=True)
+def detect_command(cwd: str, *, can_sync: bool = True) -> list[str]:
+    """Select the project's interpreter, or a supported system Python."""
     root = Path(cwd)
-    if can_sync:
-        if _is_uv_project(root) and shutil.which("uv"):
-            return ["uv", "run", "python"]
-        if (root / "poetry.lock").is_file() and shutil.which("poetry"):
-            return ["poetry", "run", "python"]
-    venv = _venv_python(root)
-    if venv:
+    if venv := _venv_python(root):
         return [venv]
-    for name in ("python3", "python"):
-        if shutil.which(name):
-            return [name]
-    found = process.vis_python()
-    return found.python(shared=True) if found.is_available else ["python"]
+    if (root / "poetry.lock").is_file() and (poetry := shutil.which("poetry")):
+        if can_sync:
+            return [poetry, "run", "python"]
+        found = process.run(
+            [poetry, "env", "info", "--executable"], cwd=cwd, timeout_s=5
+        )
+        executable = found.out.strip()
+        if found.is_ok and os.path.isabs(executable) and os.access(executable, os.X_OK):
+            return [executable]
+    if can_sync and _is_uv_project(root) and (uv := shutil.which("uv")):
+        return [uv, "run", "python"]
+    return [toolchain.system_python(cwd)]
 
 
 def environment_hint(output: str) -> str:
@@ -639,28 +604,9 @@ def shell_id(cwd: str) -> str:
     return f"vis-lang-python-{digest}"
 
 
-def _command(cwd: str, *, shared: bool = False) -> list[str]:
-    return [*detect_command(cwd, shared=shared), "-c", LOADER]
-
-
-def _kept_commands(cwd: str) -> list[list[str]]:
-    """The commands that a kept REPL for `cwd` can run: project, then shared."""
-    commands = [_command(cwd)]
-    if process.vis_python().is_available:
-        commands.append(_command(cwd, shared=True))
-    return commands
-
-
 def _is_launcher(command) -> bool:
-    """Whether `command` starts a launcher, which can be quiet for seconds.
-
-    The Vis that hosts this process can be a JVM or a binary with another name,
-    so its own launcher counts whatever its first program is.
-    """
-    if Path(command[0]).name in LAUNCHERS:
-        return True
-    launcher = process.vis_python().launcher
-    return bool(launcher) and tuple(command[: len(launcher)]) == launcher
+    """Whether `command` starts a launcher, which can be quiet for seconds."""
+    return Path(command[0]).name in LAUNCHERS
 
 
 def _await_startup(repl: _Repl) -> dict:
@@ -893,7 +839,6 @@ def _reachable(cwd):
 
 def _start(options: dict, cwd: str) -> dict:
     repl_id = _repl_id(options, cwd)
-    shared = bool(options.get("shared"))
     can_sync = options.get("can_sync", True)
     if not can_sync and options.get("upgrade"):
         raise ValueError(
@@ -906,7 +851,7 @@ def _start(options: dict, cwd: str) -> dict:
         if (
             can_sync
             and live.inputs is not None
-            and live.inputs != environment.inputs(cwd, shared=shared)
+            and live.inputs != environment.inputs(cwd)
         ):
             answer["stale"] = True
         # A REPL IS its environment: reusing one started with other variables would
@@ -938,18 +883,10 @@ def _start(options: dict, cwd: str) -> dict:
 
     child = _child_environment(options.get("env"))
     ready = (
-        environment.prepare(
-            cwd, shared=shared, upgrade=bool(options.get("upgrade")), env=child
-        )
+        environment.prepare(cwd, upgrade=bool(options.get("upgrade")), env=child)
         if can_sync
         else environment.Environment((), environment.Sync("none"), inputs=None)
     )
-    python = tuple(
-        ready.python or detect_command(cwd, shared=shared, can_sync=can_sync)
-    )
-    # The interpreter of an environment runs without `uv run` around it, so the
-    # environment's programs get on PATH here.
-    child = {**child, **environment.activation(python, child.get("PATH"))}
     if ready.sync.state == "failed" and not ready.python:
         # No environment exists to run in. The installer's words are the answer.
         return {
@@ -961,6 +898,8 @@ def _start(options: dict, cwd: str) -> dict:
             " could not be installed, and the project has no environment to run in.",
             "sync": ready.sync,
         }
+    python = tuple(ready.python or detect_command(cwd, can_sync=can_sync))
+    child = {**child, **environment.activation(python, child.get("PATH"))}
     meeting = runtime.Rendezvous("python", persistent=True).open()
     try:
         # The driver is a file next to the runtime's channels, not 17k of source

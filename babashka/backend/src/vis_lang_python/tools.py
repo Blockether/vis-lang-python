@@ -192,16 +192,19 @@ class PythonTools:
     ):
         """Keep live providers. Hosted tools receive the SDK functions.
 
-        `python_environment` answers `project` or `shared`, the project's
-        `python.environment`. With `shared`, tests and the REPL run with
-        `vis-agent python --shared`. `dependency_sync` answers `auto` or `never`.
+        `python_environment` checks for the removed `shared` setting on older
+        hosts. `dependency_sync` answers `auto` or `never`.
         """
         self._workspace_root = workspace_root
         self._python_environment = python_environment
         self._dependency_sync = dependency_sync
 
-    def _shared(self):
-        return self._python_environment() == "shared"
+    def _check_environment(self):
+        if self._python_environment() == "shared":
+            raise RuntimeError(
+                "python.environment: shared was removed. Remove it from vis.yml; "
+                "the tools use the project .venv when present."
+            )
 
     def _can_sync(self):
         return self._dependency_sync is None or self._dependency_sync() != "never"
@@ -289,20 +292,19 @@ class PythonTools:
         ] = False,
         timeout_s: Annotated[int, "Seconds before the run is abandoned."] = 900,
     ) -> TestResult:
-        """Run pytest under the project's own interpreter, or the shared one.
+        """Run pytest under the project's interpreter or system Python 3.12 or newer.
 
         Counts and failures come from the JUnit report pytest writes. With
         coverage, pytest runs under the project's coverage.py with branches. The
         result's coverage gives each file's covered lines and branches, and its
         gaps: the lines and branches that never ran. The run writes
         `coverage.json`. Without coverage.py, the
-        tests still run and the output says why coverage is missing. With
-        `python.dependency_sync: never`, a project without pytest borrows the
-        pytest of the Vis shared packages, and the output says so. Raises
-        ToolMissing when the project has no pytest and ToolTimeout when the run
+        tests still run and the output says why coverage is missing. Raises
+        ToolMissing when the selected interpreter has no pytest and ToolTimeout when the run
         outlives timeout_s. The tests get the variables that a `before` op hook on
         `py.run_tests` adds with `hooks.env`.
         """
+        self._check_environment()
         paths = string_list(paths)
         return pytest_tool.run(
             paths,
@@ -310,7 +312,6 @@ class PythonTools:
             keyword=keyword,
             max_failures=max_failures,
             timeout_s=timeout_s,
-            shared=self._shared(),
             coverage=coverage,
             can_sync=self._can_sync(),
         )
@@ -325,22 +326,20 @@ class PythonTools:
     ) -> ReplSession:
         """Start a persistent interpreter for this directory, or keep the live one.
 
-        A new REPL first gets the project's dependencies: pyproject.toml with the uv
-        that Vis ships, else requirements.txt into .venv, which is made when absent.
-        When the project's python.environment is shared, they go to Vis shared
-        packages and vis-agent python --shared is used. Nothing runs when the files
+        A new REPL installs the project's dependencies with uv on PATH. It
+        creates a project .venv when needed. Nothing runs when the files
         did not change after the last installation. With upgrade=True, this one
         start installs the newest versions that the files allow: a pinned version
         stays, and a uv project gets its uv.lock upgraded. A project environment
         without pip gets the pip of its own Python, so python -m pip install works
-        in the REPL; in a shared REPL, Vis points that pip at its shared packages.
+        in the REPL.
         The detail says what was done, and for an upgrade it names the changed
         packages.
         A failed installation is reported there with a path to the installer log.
         The REPL then runs on the environment that exists. With
         `python.dependency_sync: never`, the REPL uses the existing interpreter
         without an installer and refuses `upgrade=True`. Without dependency files the
-        interpreter is Poetry, a local virtualenv or python3, in that order. A live
+        interpreter is a project virtualenv or system Python 3.12 or newer. A live
         REPL is never replaced, because its globals are the work: with
         upgrade=True it is refused, so stop it first. The interpreter
         gets the variables that a `before` op hook on `py.repl_start` adds with
@@ -348,9 +347,9 @@ class PythonTools:
         RuntimeError when the interpreter fails its startup handshake, or when the
         installation fails and no environment exists.
         """
+        self._check_environment()
         options = {
             "cwd": str(self._absolute(cwd)),
-            "shared": self._shared(),
             "upgrade": upgrade,
             "can_sync": self._can_sync(),
         }

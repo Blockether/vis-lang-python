@@ -1,15 +1,7 @@
 """Running the project's tests with pytest.
 
-pytest runs under the project's own interpreter: uv, Poetry, a `.venv` or
-`python3`, or `vis-agent python --shared` when the project's
-`python.environment` is `shared`. It is chosen the same way the REPL chooses
-one. So the tests import the project's dependencies, not the dependencies of
-this extension. Counts and failures come from the JUnit XML that pytest
-writes, never from its terminal output.
-
-A project with `python.dependency_sync: never` cannot add pytest. When its
-interpreter has none, the run borrows pytest from the Vis shared packages: only
-pytest and the packages that it imports, after the interpreter's own packages.
+pytest uses the same interpreter as the REPL. Tests import the project's own
+packages, not the extension's. Counts and failures come from pytest's JUnit XML.
 
 With coverage, pytest runs under the project's coverage.py with branch
 measurement. Its JSON report gives each file's covered lines and branches, and
@@ -39,24 +31,6 @@ OUTPUT_TAIL = 4000
 INSTALL_HINT = "add pytest to the project, for example `uv add --dev pytest`."
 COVERAGE_HINT = "add coverage to the project, for example `uv add --dev coverage`."
 COVERAGE_REPORT = "coverage.json"
-RUNNER_PACKAGES = (
-    "pytest",
-    "_pytest",
-    "py",
-    "pluggy",
-    "iniconfig",
-    "packaging",
-    "pygments",
-    "exceptiongroup",
-    "tomli",
-)
-# The borrowed packages go last on the path, so the interpreter's own packages win.
-BORROWED = (
-    "import sys; sys.path.append(sys.argv.pop(1));"
-    " import pytest; sys.exit(pytest.main())"
-)
-BORROWED_NOTE = "pytest came from the Vis shared packages: this interpreter has none."
-BORROWED_COVERAGE = "a borrowed pytest runs without coverage.py."
 DETAIL_LIMIT = 100
 
 
@@ -67,7 +41,6 @@ def run(
     keyword="",
     max_failures=0,
     timeout_s=900,
-    shared=False,
     coverage=False,
     can_sync=True,
 ):
@@ -79,7 +52,6 @@ def run(
         keyword: Value for pytest's `-k` selection, or an empty string.
         max_failures: Stop after this many failures (`--maxfail`). 0 runs every test.
         timeout_s: Seconds before the run is abandoned.
-        shared: Run with `vis-agent python --shared`, not the project environment.
         coverage: Run under coverage.py with branches, and write `coverage.json`
             in `root`.
         can_sync: Let a launcher prepare the project environment on demand.
@@ -100,7 +72,7 @@ def run(
         dir=process.call_env().get("VIS_SESSION_TMPDIR")
     ) as workspace:
         report = Path(workspace) / "report.xml"
-        python = detect_command(str(root), shared=shared, can_sync=can_sync)
+        python = detect_command(str(root), can_sync=can_sync)
         runner = ["-m", "coverage", "run", "--branch"] if coverage else []
         options = [
             *[str(path) for path in paths],
@@ -130,21 +102,6 @@ def run(
             read_write=(workspace,),
         )
         output = (done.out + done.err)[-OUTPUT_TAIL:]
-        lent = Path(workspace) / "runner"
-        is_borrowed = (
-            not report.is_file()
-            and "No module named pytest" in output
-            and not (shared or can_sync)
-            and _lend_runner(lent)
-        )
-        if is_borrowed:
-            done = process.run(
-                [*python, "-c", BORROWED, str(lent), *options],
-                cwd=root,
-                timeout_s=timeout_s,
-                read_write=(workspace,),
-            )
-            output = (done.out + done.err)[-OUTPUT_TAIL:]
         if not report.is_file():
             if coverage and "No module named coverage" in output:
                 result = run(
@@ -153,7 +110,6 @@ def run(
                     keyword=keyword,
                     max_failures=max_failures,
                     timeout_s=timeout_s,
-                    shared=shared,
                     can_sync=can_sync,
                 )
                 why = f"coverage.py is not installed. {COVERAGE_HINT}"
@@ -166,11 +122,6 @@ def run(
                 + (f"\n{hint}" if hint else "")
             )
         result = result_of(report.read_text(encoding="utf-8"), output, done.duration_ms)
-        if is_borrowed:
-            noted = f"{result.output}\n\n{BORROWED_NOTE}".strip()
-            if coverage:
-                noted = _noted(noted, BORROWED_COVERAGE)
-            return dataclasses.replace(result, output=noted)
         if not coverage:
             return result
         target = Path(root) / COVERAGE_REPORT
@@ -188,26 +139,6 @@ def run(
         return dataclasses.replace(
             result, coverage=dataclasses.replace(measured, report=str(target))
         )
-
-
-def _lend_runner(target):
-    """Link the pytest of the Vis shared packages into `target`.
-
-    Only pytest and the packages that it imports are linked. So the tests import
-    the project's packages and no other package of Vis.
-
-    Returns:
-        Whether Vis has a pytest to lend.
-    """
-    packages = process.vis_python().shared_packages
-    if not (packages / "pytest" / "__init__.py").is_file():
-        return False
-    target.mkdir()
-    for name in RUNNER_PACKAGES:
-        for found in (packages / name, packages / f"{name}.py"):
-            if found.exists():
-                (target / found.name).symlink_to(found)
-    return True
 
 
 def _noted(output, why):

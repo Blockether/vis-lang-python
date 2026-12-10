@@ -9,14 +9,12 @@ import shutil
 import sys
 import tempfile
 import threading
-from contextlib import nullcontext
 from pathlib import Path
 
 # The isolated interpreter never adds the workspace to its import path.
 BACKEND = Path(__file__).resolve().parent
-sys.path[:0] = [str(BACKEND / "src"), str(BACKEND)]
+sys.path[:0] = [str(BACKEND / "src")]
 
-from shared import SharedPython  # noqa: E402
 from vis_lang_interface import process, runtime  # noqa: E402
 
 from vis_lang_python import PythonTools, repl, ruff_tool, toolchain  # noqa: E402
@@ -52,18 +50,7 @@ class Broker:
         if offline := host_env.get("UV_OFFLINE"):
             self.cache_env["UV_OFFLINE"] = offline
 
-        paths = []
-        for name in ("uv", "poetry", "python3.12", "python3", "python", "ruff"):
-            if command := shutil.which(name):
-                resolved = Path(command).resolve()
-                paths.extend((command, str(resolved)))
-                if name.startswith("python"):
-                    paths.extend(
-                        str(p) for p in (resolved.parent.parent / "lib").glob("python*")
-                    )
-                    if resolved.parent.parent.parent.name == "Versions":
-                        paths.append(str(resolved.parent.parent))
-        self.toolchain = toolchain.grantable(paths)
+        self.toolchain = toolchain.toolchain_paths()
 
     def call(self, operation, *arguments):
         if threading.get_ident() != self.thread:
@@ -188,21 +175,7 @@ def main():
     }
     try:
         tool = request["tool"]
-        use_shared = profile["environment"] == "shared" and tool in {
-            "run_tests",
-            "repl_start",
-        }
-        if use_shared:
-            shared = SharedPython(state, scratch)
-            with shared.locked():
-                shared.provision(broker, root)
-            shared.bind()
-        # Starts in different projects can install into the same environment.
-        guard = (
-            shared.locked() if use_shared and tool == "repl_start" else nullcontext()
-        )
-        with guard:
-            result = methods[tool](*request["args"], **request["options"])
+        result = methods[tool](*request["args"], **request["options"])
         send({"result": dataclasses.asdict(result)})
     except Exception as exc:
         send({"error": str(exc)})

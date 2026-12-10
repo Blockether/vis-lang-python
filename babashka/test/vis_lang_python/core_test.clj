@@ -129,54 +129,17 @@
        (is (thrown-with-msg? Exception #"max_failures must be 0 or more"
                              (tools/run-tests {:max-failures -1})))))))
 
-(deftest shared-profile-reuses-one-uv-environment
-  (in-project
-   (fn [root _]
-     (let [real-host vis/*host-call*
-           one (fs/create-dir (fs/path root "one"))
-           two (fs/create-dir (fs/path root "two"))
-           shared (fs/path *state* "shared-python")
-           launches (atom [])]
-       (spit (str (fs/path one "requirements.txt")) "pytest==8.4.2\ncoverage==7.10.7\n")
-       (spit (str (fs/path two "test_shared.py")) "def test_shared():\n    assert True\n")
-       (spit (str (fs/path two "pyproject.toml"))
-             "[project]\nname = 'shared-fixture'\nversion = '0.1.0'\nrequires-python = '>=3.12'\n")
-       (child/check (child/process [(str (fs/which "uv")) "lock" "--offline"] {:dir (str two)}))
-       (binding [vis/*host-call* (fn [op data]
-                                   (when (= :shell op) (swap! launches conj data))
-                                   (if (and (= :config op) (= "python.environment" data))
-                                     "shared"
-                                     (real-host op data)))]
-         (let [start (tools/repl-start {:cwd (str one)})
-               other (tools/repl-start {:cwd (str two)})
-               command (get start "command")]
-           (is (true? (get start "is_running")))
-           (is (true? (get other "is_running")))
-           (is (= command (get other "command")))
-           (is (= (str (fs/path shared "bin/python")) (first command)))
-           (is (= "'8.4.2'" (get (tools/repl-eval "__import__('pytest').__version__" {:cwd (str two)}) "value")))
-           (let [report (tools/run-tests {:cwd (str two) :coverage true})]
-             (is (= 1 (get report "passed")))
-             (is (map? (get report "coverage"))))
-           (is (not-any? fs/exists? [(fs/path one ".venv") (fs/path two ".venv")]))
-           (let [provision (filter #(str/includes? (first %) " venv --clear") @launches)]
-             (is (= 1 (count provision)))
-             (is (some #{(str shared)} (:read-write (second (first provision))))))
-           (is (some #(str/includes? (first %) " export --no-emit-project") @launches))
-           (is (false? (get (tools/repl-stop {:cwd (str one)}) "is_running")))
-           (is (false? (get (tools/repl-stop {:cwd (str two)}) "is_running")))))))))
-
-(deftest shared-profile-needs-uv
+(deftest removed-shared-profile-names-the-migration
   (in-project
    (fn [_ _]
-     (let [real-host vis/*host-call*
-           real-which fs/which]
+     (let [real-host vis/*host-call*]
        (binding [vis/*host-call* (fn [op data]
                                    (if (and (= :config op) (= "python.environment" data))
                                      "shared"
                                      (real-host op data)))]
-         (with-redefs [fs/which (fn [name] (when-not (= name "uv") (real-which name)))]
-           (is (thrown-with-msg? Exception #"Install uv on PATH" (tools/run-tests {})))))))))
+         (doseq [tool [tools/run-tests tools/repl-start]]
+           (is (thrown-with-msg? Exception #"python.environment: shared.*removed.*project .venv"
+                                 (tool {})))))))))
 
 (deftest project-profile-and-hook-variables
   (in-project

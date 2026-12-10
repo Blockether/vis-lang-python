@@ -1,12 +1,12 @@
 [project]
 name = "vis-lang-python"
-version = "2.1.4"
+version = "2.2.0"
 description = "Python tools for Vis: ruff formatting and lint, pytest runs and a managed project REPL."
 keywords = ["language-tools", "development"]
 requires-python = ">=3.12"
 dependencies = [
   "vis-agent>=0.8.0",
-  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@2dfd76075bd6ceb9d442ebcdbebdf81ce17a2806",
+  "vis-lang-interface @ git+https://github.com/Blockether/vis-lang-interface@5bc977815e6c7c32ed2b422c08c4db9e7540e825",
   "ruff>=0.14",
 ]
 

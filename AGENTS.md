@@ -15,4 +15,4 @@ Python formatting, lint, tests and REPL for Vis.
 ## Commands
 
 - Format and lint -> ruff.
-- Test -> `vis-agent python -m pytest tests -q`.
+- Test -> `python -m pytest tests -q`.

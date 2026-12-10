@@ -344,22 +344,10 @@ def test_every_tool_owns_an_activity_and_an_evaluation_shows_its_code(
 
 
 # Regression, Blockether/vis#379: the tools follow the project's `python.environment`.
-def test_the_shared_environment_reaches_tests_and_the_repl(tmp_path, monkeypatch):
-    seen = {}
-
-    def start(request):
-        seen["repl"] = request["shared"]
-        return {"cwd": request["cwd"], "status": "up"}
-
-    monkeypatch.setattr(
-        tools.pytest_tool,
-        "run",
-        lambda paths, *, root, **options: seen.setdefault("tests", options["shared"]),
-    )
-    monkeypatch.setattr(tools.repl, "start", start)
-    for environment, shared in (("project", False), ("shared", True)):
-        seen.clear()
-        language = tools.PythonTools(python_environment=lambda: environment)
-        language.run_tests(cwd=str(tmp_path))
-        language.repl_start(cwd=str(tmp_path))
-        assert seen == {"tests": shared, "repl": shared}
+def test_removed_shared_environment_names_the_migration(tmp_path):
+    language = tools.PythonTools(python_environment=lambda: "shared")
+    for use_python in (language.run_tests, language.repl_start):
+        with pytest.raises(
+            RuntimeError, match=r"python.environment: shared.*removed.*project .venv"
+        ):
+            use_python(cwd=str(tmp_path))
