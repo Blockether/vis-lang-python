@@ -1,5 +1,7 @@
 """Vis entrypoint. The tools themselves live in vis_lang_python."""
 
+from functools import wraps
+
 from blockether import vis
 from vis_lang_interface import presentation
 from vis_lang_interface.syntax import SyntaxGuard
@@ -12,6 +14,19 @@ from vis_lang_python.tools import SYNTAX_SUFFIXES, PythonTools, _check_syntax
 extension = vis.Extension()
 
 
+class _Handlers(PythonTools):
+    """Bindings for the extension worker."""
+
+
+def _async_method(fn):
+    """Wrap the worker entry point, not the library API."""
+    @wraps(fn)
+    async def handler(*args, **kwargs):
+        return fn(*args, **kwargs)
+
+    return handler
+
+
 def _bind(
     name,
     label,
@@ -22,13 +37,13 @@ def _bind(
 ):
     """Attach one Activity presentation to a method of PythonTools."""
     setattr(
-        PythonTools,
+        _Handlers,
         name,
         extension.method(
             activity=presentation.activity(
                 label, build, show_start=show_start, describe=describe
             ),
-        )(getattr(PythonTools, name)),
+        )(_async_method(getattr(PythonTools, name))),
     )
 
 
@@ -70,7 +85,11 @@ _repl_eval_activity = presentation.activity(
     lambda result: presentation.repl_presentation("Evaluate in Python REPL", result),
     describe=presentation.code_argument("python"),
 )
-extension.method(activity=_repl_eval_activity)(PythonTools.repl_eval)
+setattr(
+    _Handlers,
+    "repl_eval",
+    extension.method(activity=_repl_eval_activity)(_async_method(PythonTools.repl_eval)),
+)
 
 
 PROMPT = """Python tools, not shell (signatures: doc(name)):
@@ -102,7 +121,7 @@ for path in grantable([sync_stamps()]):
     )
 
 extension.expose(
-    PythonTools(
+    _Handlers(
         workspace_root=vis.context.workspace_root,
         python_environment=vis.python.environment,
         dependency_sync=vis.python.dependency_sync,

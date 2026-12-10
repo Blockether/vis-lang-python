@@ -87,7 +87,7 @@
            _ (load-file "extension.bb")
            handler #(ns-resolve 'vis-lang-python.extension (symbol (str "py--" (str/replace % "_" "-"))))]
        (doseq [{:strs [tool options result]} fixture]
-         (is (= result (wire-result ((handler tool) (update-keys options keyword)))) tool)))
+         (is (= result (wire-result @((handler tool) (update-keys options keyword)))) tool)))
      (is (some #{:shell} @events) "The tools use the jail broker."))))
 
 (deftest ruff-files-and-errors

@@ -1,5 +1,6 @@
 """Argument handling that does not need a toolchain installed."""
 
+import asyncio
 from pathlib import Path
 from typing import Any, cast
 
@@ -261,7 +262,7 @@ def test_entrypoint_binds_the_live_sdk_workspace_root(
     formatter = callbacks["tool:py.format_code"]
     for root in roots:
         current["root"] = root
-        formatter(source="x\n")
+        asyncio.run(formatter(source="x\n"))
     assert [Path(root) for root in seen] == [root.resolve() for root in roots]
 
 
