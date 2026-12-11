@@ -65,7 +65,7 @@ def test_bind_does_not_create_shared_caches(load_entry, tmp_path, monkeypatch):
     assert str(missing) not in cache_grants
     assert any(
         row["path"] == "${workspace}" and row["mode"] == "read_write"
-        for row in contract["grants"]
+        for row in contract["permissions"]["files"]
     )
     assert not missing.exists()
 

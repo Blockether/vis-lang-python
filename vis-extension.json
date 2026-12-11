@@ -6,22 +6,24 @@
   "category": "tools",
   "alias": "py",
   "settings": [],
-  "env": [
-    "UV_CACHE_DIR",
-    "UV_PYTHON_INSTALL_DIR",
-    "POETRY_CACHE_DIR",
-    "PIP_CACHE_DIR",
-    "UV_OFFLINE"
-  ],
+  "permissions": {
+    "files": [
+      {
+        "path": "${workspace}",
+        "mode": "read_write",
+        "reason": "Check and repair Python source files."
+      }
+    ],
+    "env": [
+      "UV_CACHE_DIR",
+      "UV_PYTHON_INSTALL_DIR",
+      "POETRY_CACHE_DIR",
+      "PIP_CACHE_DIR",
+      "UV_OFFLINE"
+    ]
+  },
   "skills": [],
   "tools": [],
-  "grants": [
-    {
-      "path": "${workspace}",
-      "mode": "read_write",
-      "reason": "Check and repair Python source files."
-    }
-  ],
   "implementations": {
     "babashka": "babashka/extension.bb#vis-lang-python.extension",
     "python": "extension.py"
