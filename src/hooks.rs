@@ -2,7 +2,7 @@
 //!
 //! `before_block` records the stamp of every Python file under the session root.
 //! `after_edit` compares those stamps, asks the project interpreter which changed
-//! files no longer parse, repairs the ones a missing closer broke, and stores both
+//! files no longer parse, validates proposed repairs, and stores both
 //! the leftovers and the repairs for the next request.
 //!
 //! A hook never refuses an operation: a missing parser or a failed write is
@@ -89,11 +89,17 @@ async fn repair(
         .iter()
         .map(|pair| (syntax::shown(root, &pair.0), pair))
         .collect();
+    let mut notes = std::collections::HashMap::new();
     let candidates: Vec<_> = found
         .iter()
         .filter_map(|finding| {
             let (_, text) = files.get(&finding.path)?;
-            Some((finding.path.clone(), syntax::closed(text)?))
+            let proposal = crate::repair::repair(text);
+            if !proposal.clean || !proposal.changed || proposal.fixes.is_empty() {
+                return None;
+            }
+            notes.insert(finding.path.as_str(), proposal.fixes);
+            Some((finding.path.clone(), proposal.source))
         })
         .collect();
     // One interpreter invocation checks all proposals, even for a bulk edit.
@@ -109,8 +115,13 @@ async fn repair(
             continue;
         };
         if !rejected.contains(&name) && write_back(path, text, &fixed) {
-            let note = appended(text, &fixed);
-            repairs.push(format!("{name}: closed the block a line left open{note}"));
+            if let Some(messages) = notes.remove(name.as_str()) {
+                repairs.extend(
+                    messages
+                        .into_iter()
+                        .map(|message| format!("{name}: {message}")),
+                );
+            }
             accepted.insert(name);
         }
     }
@@ -120,20 +131,6 @@ async fn repair(
         .cloned()
         .collect();
     Ok((left, repairs))
-}
-
-/// What `after` adds to `before`, as ` (added: ))`.
-fn appended(before: &str, after: &str) -> String {
-    let added = after
-        .strip_prefix(before)
-        .unwrap_or_default()
-        .replace('\n', " ");
-    let added = added.trim();
-    if added.is_empty() {
-        String::new()
-    } else {
-        format!(" (added: {added})")
-    }
 }
 
 /// Replace `path` with `fixed` when its text still reads `before`.
@@ -238,12 +235,6 @@ mod tests {
             .filter(|(path, stamp)| !known.contains(&(path.to_string_lossy().into_owned(), *stamp)))
             .collect();
         assert_eq!(changed.len(), 2);
-    }
-
-    #[test]
-    fn a_repair_note_names_what_it_added() {
-        assert_eq!(appended("f(1\n", "f(1\n)\n"), " (added: ))");
-        assert_eq!(appended("x\n", "x\n"), "");
     }
 
     #[test]

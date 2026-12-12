@@ -9,6 +9,7 @@ pub mod junit;
 pub mod project;
 pub mod prompt;
 pub mod pytest;
+pub mod repair;
 pub mod repl;
 pub mod ruff;
 pub mod scanner;

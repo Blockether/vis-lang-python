@@ -470,7 +470,26 @@ pub async fn eval(
     let request = json!({"code": code, "id": wanted.clone()});
     let began = Instant::now();
     let limit = Duration::from_millis(timeout_ms.max(1));
-    let answer = session.talk(cx, request, limit).await;
+    let mut answer = session.talk(cx, request, limit).await;
+    // Only the compile step sets syntax. A runtime SyntaxError must never replay code.
+    let mut accepted = None;
+    if let Ok(Some(original)) = &answer
+        && original.get("syntax").is_some_and(Value::is_object)
+    {
+        let proposal = crate::repair::repair(code);
+        if proposal.changed && proposal.clean && !proposal.fixes.is_empty() {
+            let retry = json!({"code": proposal.source, "id": session.next_id()});
+            if let Some(left) = limit.checked_sub(began.elapsed()) {
+                match session.talk(cx, retry, left).await {
+                    Ok(Some(reply)) if reply.get("syntax").is_some_and(Value::is_object) => (),
+                    result => {
+                        accepted = Some(proposal);
+                        answer = result;
+                    }
+                }
+            }
+        }
+    }
     let answer = match answer {
         Ok(Some(answer)) => answer,
         Ok(None) => {
@@ -509,7 +528,11 @@ pub async fn eval(
         }
         Err(error) => return Err(error),
     };
-    let answer = result_of(&session, &answer, code, began);
+    let mut answer = result_of(&session, &answer, code, began);
+    if let Some(proposal) = accepted {
+        answer.repairs = proposal.notes();
+        answer.code = proposal.source;
+    }
     SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
     Ok(answer)
 }

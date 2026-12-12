@@ -1,11 +1,9 @@
-//! Whether Python source parses, and the one repair that is always safe.
+//! Check Python source with the project interpreter.
 //!
 //! The parser is the project interpreter's own: the worker sends the text to
 //! `compile` and reads back the error. No parser lives in this crate, so the
 //! answer is exactly the answer the project's CI would give.
 //!
-//! The repair appends the closers that a source still owes. Its result is
-//! accepted only when the parser accepts it, so a wrong guess is dropped.
 
 use std::path::{Path, PathBuf};
 
@@ -128,80 +126,6 @@ pub async fn parses(cx: &CallContext, root: &Path, source: &str) -> Result<bool,
     Ok(found.is_empty())
 }
 
-/// The closers `source` still owes, as `(closer, line)` in the order to append.
-///
-/// Brackets inside text and comments are not special. A wrong guess is dropped
-/// later, because only the parser accepts a repair.
-#[must_use]
-pub fn owed(source: &str) -> Vec<(char, usize)> {
-    let mut stack: Vec<(char, usize)> = Vec::new();
-    let mut quote: Option<char> = None;
-    let mut is_escaped = false;
-    for (index, line) in source.lines().enumerate() {
-        let mut is_comment = false;
-        for character in line.chars() {
-            if is_comment {
-                break;
-            }
-            if let Some(open) = quote {
-                if is_escaped {
-                    is_escaped = false;
-                } else if character == '\\' {
-                    is_escaped = true;
-                } else if character == open {
-                    quote = None;
-                }
-                continue;
-            }
-            match character {
-                '#' => is_comment = true,
-                '"' | '\'' => quote = Some(character),
-                '(' | '[' | '{' => stack.push((character, index + 1)),
-                ')' | ']' | '}' => {
-                    let wanted = match character {
-                        ')' => '(',
-                        ']' => '[',
-                        _ => '{',
-                    };
-                    if stack.last().is_some_and(|(open, _)| *open == wanted) {
-                        stack.pop();
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    stack
-        .into_iter()
-        .rev()
-        .map(|(open, line)| {
-            let closer = match open {
-                '(' => ')',
-                '[' => ']',
-                _ => '}',
-            };
-            (closer, line)
-        })
-        .collect()
-}
-
-/// `source` with the closers it owes, or `None` when it owes none.
-#[must_use]
-pub fn closed(source: &str) -> Option<String> {
-    let owed = owed(source);
-    if owed.is_empty() {
-        return None;
-    }
-    let mut fixed = source.to_owned();
-    for (closer, _) in owed {
-        fixed.push(closer);
-    }
-    if source.ends_with('\n') || !fixed.ends_with('\n') {
-        fixed.push('\n');
-    }
-    Some(fixed)
-}
-
 /// The files a hook reports, as the parser named them relative to `root`.
 #[must_use]
 pub fn shown(root: &Path, path: &Path) -> String {
@@ -280,28 +204,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_source_that_owes_closers_gets_them_in_order() {
-        assert_eq!(owed("f(1,\n"), [(')', 1)]);
-        assert_eq!(owed("x = [1, 2"), [(']', 1)]);
-        assert_eq!(owed("f(g(1)"), [(')', 1)]);
-        assert_eq!(owed("def f():\n    return {'a': 1\n"), [('}', 2)]);
-        assert_eq!(owed("def f(x:\n    return {'a': 1\n"), [('}', 2), (')', 1)]);
-        assert!(owed("f(1)\n").is_empty());
-    }
-
-    #[test]
-    fn text_and_comments_owe_nothing() {
-        assert!(owed("x = '('\n").is_empty());
-        assert!(owed("x = \"[\"\n").is_empty());
-        assert!(owed("# ( [ {\n").is_empty());
-        assert!(owed("x = 1  # )\n").is_empty());
-    }
-
-    #[test]
-    fn a_closed_source_keeps_its_lines_and_a_balanced_one_is_left_alone() {
-        let fixed = closed("def f(:\n").unwrap();
-        assert_eq!(fixed, "def f(:\n)\n");
-        assert!(closed("f(1)\n").is_none());
+    fn repairs_ignore_comments_and_string_literals() {
+        for source in ["f(1)\n", "x = '('\n", "# ( [ {\n", "x = 1  # )\n"] {
+            assert!(!crate::repair::repair(source).changed);
+        }
     }
 
     #[test]

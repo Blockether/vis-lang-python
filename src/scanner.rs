@@ -76,11 +76,11 @@ const KEYWORDS: [&str; 35] = [
     "with", "yield",
 ];
 
-fn ident_start(char: char) -> bool {
+pub(crate) fn ident_start(char: char) -> bool {
     char == '_' || (char.is_alphabetic() && (char as u32) <= 0xFFFF)
 }
 
-fn ident_part(char: char) -> bool {
+pub(crate) fn ident_part(char: char) -> bool {
     ident_start(char) || (char.is_numeric() && (char as u32) <= 0xFFFF)
 }
 
@@ -123,6 +123,7 @@ struct Frame {
 }
 
 /// The lexical state of one source.
+#[derive(Clone)]
 pub struct Scanner {
     s: Vec<char>,
     n: usize,
@@ -575,7 +576,10 @@ impl Scanner {
             }
             return i + 1;
         }
-        if char == '}' && !self.starts_with("}}", i) {
+        if char == '}' {
+            if self.starts_with("}}", i) {
+                return i + 2;
+            }
             self.add(Kind::FStringBrace, i, None, Vec::new());
         }
         i + 1
@@ -829,7 +833,7 @@ impl Scanner {
         next_pos
     }
 
-    fn touches(&self, pos: usize) -> bool {
+    pub(crate) fn touches(&self, pos: usize) -> bool {
         if pos >= self.n {
             return false;
         }

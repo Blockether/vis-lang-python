@@ -51,6 +51,13 @@ for i in range(20):
     times.append((time.perf_counter() - start) * 1000)
     assert r['value'] == '42', r
 print('warm median ms', statistics.median(times))""")
+    run("""r = await py.repl_eval('sum([kept, 2]')
+assert r['repairs'] and r['value'] == '42' and r['code'].endswith(')'), r
+r = await py.repl_eval('kept = 99; if')
+assert r['error'] and not r['repairs'], r
+r = await py.repl_eval('raise SyntaxError("boom")')
+assert 'boom' in r['error'] and not r['repairs'], r
+print('repair and parse refusal')""")
     run("""r = await py.repl_eval('while True: pass', timeout_ms=300)
 assert 'timed out' in r['error'], r
 assert (await py.repl_eval('kept'))['value'] == '40'
