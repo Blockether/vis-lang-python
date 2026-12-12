@@ -17,7 +17,7 @@ pub const MARKERS: [&str; 6] = [
 /// Extensions that hold Python source.
 pub const PYTHON_SUFFIXES: [&str; 2] = [".py", ".pyi"];
 
-/// Most files one call returns, as `vis_lang_interface.source_files`.
+/// Most files one call returns.
 pub const FILE_LIMIT: usize = 5000;
 
 /// `path` as an absolute path. A relative name belongs to `workspace`.

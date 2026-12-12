@@ -27,10 +27,8 @@ _null = os.open(os.devnull, os.O_RDONLY)
 os.dup2(_null, 0)
 os.close(_null)
 os.dup2(2, 1)
-try:
+with contextlib.suppress(AttributeError, ValueError, OSError):
     sys.stdout.reconfigure(line_buffering=True)
-except Exception:
-    pass
 
 _busy = [False]
 _EVAL_THREAD = threading.get_ident()
@@ -84,7 +82,7 @@ def _repr(value):
         # text stays one literal and a huge value keeps its plain repr.
         if 88 < len(said) <= 8000 and not isinstance(value, (str, bytes, bytearray)):
             said = pprint.pformat(value, width=88, sort_dicts=False)
-    except Exception as ex:
+    except Exception as ex:  # noqa: BLE001 - user-defined repr can raise any exception
         said = "<unreprable " + type(value).__name__ + ": " + str(ex) + ">"
     return said[:8000]
 
@@ -120,10 +118,10 @@ def _run(code):
                 syntax = _syntax_error(ex)
                 raise
             if prefix is not None:
-                exec(prefix, _G)
+                exec(prefix, _G)  # noqa: S102 - the REPL executes in the project interpreter
             if last is not None:
                 value = eval(last, _G)
-    except BaseException as ex:
+    except BaseException as ex:  # noqa: BLE001 - report user errors, including SystemExit
         ok = False
         if syntax is None:
             exc = traceback.format_exc()
@@ -154,7 +152,7 @@ def _serve(line):
         return
     try:
         req = json.loads(line)
-    except Exception:
+    except (ValueError, RecursionError):
         _answer({"ok": False, "exc": "bad request"})
         return
     res = (
@@ -195,7 +193,7 @@ def _watch_idle(limit):
             os.write(
                 2,
                 (
-                    "vis-lang-python: no request for %g s, so the REPL ends\n" % limit
+                    f"vis-lang-python: no request for {limit:g} s, so the REPL ends\n"
                 ).encode(),
             )
             os._exit(0)

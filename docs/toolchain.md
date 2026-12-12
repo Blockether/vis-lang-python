@@ -1,102 +1,15 @@
-# Python toolchain reference
+# Project tools
 
-See the [README](../README.md) to install the extension and find its tools.
+The worker looks for a project environment in `.venv` or `venv`. Keep Ruff and
+pytest there to match CI. Coverage uses the project’s `coverage` package.
+The REPL executes code in a persistent project interpreter, not the Vis session
+interpreter. It exits after 900 seconds of inactivity by default.
 
-## Test options
+The global extension setting `sync_dependencies` defaults to `false`.
+Enable it only for projects you trust. With it enabled, the worker can run
+Poetry or uv when dependency files change. Poetry projects use `poetry install`;
+uv projects use `uv sync`. Read the REPL start result’s `detail` for failures.
 
-The extension counts pytest results from its JUnit report.
-
-```python
-py.run_tests(["tests"], keyword="repl")
-py.run_tests(["tests"], max_failures=1)
-py.run_tests(["tests"], coverage=True)
-```
-
-## Project tools and environments
-
-The tools use your project's `.venv` or `venv`, then a Poetry or uv project
-interpreter, then system Python 3.12 or newer. On macOS, they also check Homebrew
-and python.org install locations, even when they are not on `PATH`. Ruff comes
-from the project's virtualenv, `PATH`, or the copy installed with this extension.
-
-Remove `python.environment: shared` from `vis.yml`. It was removed, and the tools
-use the project `.venv` when present. If `.venv` is broken, recreate it with `uv sync`.
-
-`py.repl_start` installs the project's dependencies before the interpreter starts:
-
-| The project has | The start runs | The REPL runs in |
-| --- | --- | --- |
-| `pyproject.toml` with `[project]`, a `dev` group in `[dependency-groups]`, or a `uv.lock` | `uv run` | the project's `.venv`, which uv makes |
-| the same without `uv.lock` and `[tool.uv]`, and a `.venv` or `venv` that you made | `uv pip install -r pyproject.toml` (and `--group dev`) | that environment; uv writes no lock, makes no second environment and does not install the project itself |
-| only `requirements.txt` | `uv pip install -r requirements.txt` | `.venv` or `venv`; `.venv` is made when both are absent |
-| `poetry.lock` without a uv marker, or no dependency file | nothing | as the list above says |
-
-- `pyproject.toml` wins over `requirements.txt`. A `pyproject.toml` with only tool configuration does
-  not count. A `[tool.uv]` table alone makes a uv project only when there is no `requirements.txt`.
-- Install uv on `PATH` to sync project dependencies. The extension runs it in the Vis jail.
-- When uv makes the `.venv` of a `pyproject.toml` project, it also writes a `uv.lock`. Packages that
-  you installed by hand stay.
-- A REPL in a virtualenv has that environment's `bin` directory first on `PATH`, and `VIRTUAL_ENV`
-  set.
-- Starts of one project run one at a time. A second start waits, then finds the REPL of the first.
-- A successful installation leaves a stamp in `~/.cache/vis-lang-python` (`VIS_LANG_PYTHON_CACHE`).
-  While the dependency files and the installed distributions stay the same, the next start runs no
-  installer. A changed file, a deleted environment or a package that you install or remove by hand
-  makes the next start install again.
-- An installation can take 900 seconds. The result's `detail` says what the start did.
-- When the installation fails, the `detail` has the cause, at most three lines of the installer
-  and the path of a log with its full output. The REPL
-  then runs on the environment that exists. With no environment, the start fails with that report,
-  and the `.venv` and the `uv.lock` that the failed installer made are removed. What existed before
-  the start stays.
-- A `.venv` that is a virtualenv without an interpreter cannot run. uv makes it again, and the
-  `detail` says so. A `.venv` directory that is no virtualenv is never cleared.
-- With `python.dependency_sync: never` in `vis.yml`, no tool installs or changes packages. The
-  REPL and the tests use the interpreter that exists. `py.repl_start(upgrade=True)` is refused.
-  If the interpreter has no pytest, `py.run_tests` tells you to add it to the project.
-- A live REPL gets no installation. When the dependency files changed after its start, the result
-  says to stop and start it.
-- `py.repl_start(upgrade=True)` installs the newest versions that the files allow, at that one
-  start: `uv run --upgrade`, or `uv pip install --upgrade`. A pinned version stays. A uv project
-  gets its `uv.lock` upgraded.
-  The `detail` then names each changed package with its versions, or says that no newer version
-  was installed. A start without `upgrade` never asks the index when nothing changed. With a live
-  REPL, `upgrade=True` is refused: stop the REPL first.
-- A project environment without `pip` gets the `pip` of its own Python (`python -m ensurepip`), so
-  `python -m pip install` works in the REPL. This needs no index. An environment that has `pip`
-  keeps it. When `pip` cannot be added, the start continues and the `detail` says so. An exact
-  `uv sync` that you run removes this `pip`; the next start adds it again.
-
-The REPL stays alive when the Vis sandbox restarts, for example after `/reload`. The next call
-reaches the same interpreter, with its globals. Only `py.repl_stop` and the end of the session stop it.
-
-When Vis confines a session, its jail reads only the system directories, the workspace and granted
-paths. uv, Poetry, Python or ruff under your home directory may be outside them.
-The extension asks for read grants to these tools and their link targets, and
-write grants to the uv, Poetry and pip caches, so a
-confined run reuses your downloads. Vis checks the grants and gives them only to the extension's own
-processes, not to the agent.
-
-## Keep files parseable
-
-Edit hooks repair structural mistakes and validate syntax locally in Python.
-They use `ast.parse` and compile the syntax tree without executing it.
-They do not start a project interpreter, write bytecode files or change REPL globals.
-Project lint and tests still use your project's tools and interpreter.
-
-- Vis repairs a Python block itself before the block executes. This extension does not change blocks.
-  Before each block, the guard records the state of the Python files for the check after the block.
-- After a Python block, the guard can repair changed `.py` and `.pyi` files.
-  These repairs happen after the original writes. The block is not transactional.
-  Repairs include notes and diffs in `session["python_syntax_repairs"]`.
-  Unresolved errors remain in `session["python_syntax_errors"]` until the files parse again.
-- Before `repl_eval` runs code, the project's interpreter compiles all of it.
-  If the code does not parse, none of it runs, and the guard's repair is tried on the code.
-  When the interpreter accepts the repaired code, it runs, and the result lists each correction in `repairs`.
-  If no safe repair exists, the error gives the line, the column and the parser's message.
-
-The shared [syntax guard](https://github.com/Blockether/vis-lang-interface/blob/main/docs/extension-reference.md#keep-source-files-parseable)
-selects matching files and prevents a repair from overwriting a detected concurrent change.
-Repairs require a Vis host with support for repair decisions.
-If the parser is unavailable, the guard allows the operation and logs the failure.
-It never accepts a repair without successful validation.
+To update dependencies within the project’s constraints, first stop the REPL,
+then call `py.repl_start(upgrade=True)`. This can update the lockfile. The worker
+rejects upgrades while a REPL is live or while synchronization is off.

@@ -186,13 +186,26 @@ fn minor_of_path(name: &str) -> Option<u32> {
 /// # Errors
 /// No supported interpreter exists, or the host refused a probe.
 pub async fn command(cx: &CallContext, root: &Path) -> Result<Vec<String>, vis_extension::Error> {
+    let can_sync = crate::policy::can_sync(cx).await?;
+    command_with(cx, root, can_sync).await
+}
+
+/// The argv prefix, choosing a launcher only when `can_sync` allows an installer.
+///
+/// # Errors
+/// No supported interpreter exists, or the host refused a probe.
+pub async fn command_with(
+    cx: &CallContext,
+    root: &Path,
+    can_sync: bool,
+) -> Result<Vec<String>, vis_extension::Error> {
     let facts = facts(cx, root).await?;
     let words = |path: &str, rest: &[&str]| {
         std::iter::once(path.to_owned())
             .chain(rest.iter().map(|word| (*word).to_owned()))
             .collect::<Vec<_>>()
     };
-    match choose(&facts, true) {
+    match choose(&facts, can_sync) {
         Choice::Venv => Ok(vec![
             facts
                 .venv
@@ -216,7 +229,7 @@ pub async fn command(cx: &CallContext, root: &Path) -> Result<Vec<String>, vis_e
     }
 }
 
-async fn facts(cx: &CallContext, root: &Path) -> Result<Facts, vis_extension::Error> {
+pub(crate) async fn facts(cx: &CallContext, root: &Path) -> Result<Facts, vis_extension::Error> {
     if let Some(venv) = venv_python(root) {
         return Ok(Facts {
             venv: Some(venv),

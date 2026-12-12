@@ -170,7 +170,8 @@ pub async fn run(
     options: &Options<'_>,
     measured: bool,
 ) -> Result<TestResult, Error> {
-    let python = interpreter::command(cx, options.root).await?;
+    let can_sync = crate::policy::can_sync(cx).await?;
+    let python = interpreter::command_with(cx, options.root, can_sync).await?;
     let workspace = workspace(cx.temp_dir().await?);
     let result = run_in(cx, &python, options, &workspace, measured).await;
     let _ = std::fs::remove_dir_all(&workspace);

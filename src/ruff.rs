@@ -20,7 +20,7 @@ use crate::{
 
 /// What to say when no ruff exists anywhere the worker can see.
 pub const INSTALL_HINT: &str = "install it with `pip install ruff`, or add it to the project.";
-/// The ruff that uv fetches when the project has none, as `pyproject.toml` requires.
+/// The Ruff version uv can fetch when sync is enabled.
 pub const UV_RUFF: &str = "ruff>=0.14";
 /// Ruff names a syntax error this way instead of giving it a rule code.
 const SYNTAX_ERROR: &str = "invalid-syntax";
@@ -194,7 +194,9 @@ pub async fn path(cx: &CallContext, root: &Path) -> Result<String, Error> {
     if let Some(found) = shell::which(cx, "ruff").await? {
         return Ok(found);
     }
-    if let Some(found) = uv_ruff(cx, root).await {
+    if crate::policy::can_sync(cx).await?
+        && let Some(found) = uv_ruff(cx, root).await
+    {
         return Ok(found);
     }
     Err(errors::missing(format!(

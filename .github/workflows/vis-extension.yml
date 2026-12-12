@@ -3,9 +3,9 @@ name: Vis extension
 on:
   push:
     branches: [main]
-    paths: ['native/**', 'src/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vis-extension.yml']
+    tags: ['v*']
   pull_request:
-    paths: ['native/**', 'src/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/vis-extension.yml']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -33,7 +33,7 @@ jobs:
       - run: cargo +stable test --locked -j2
       - run: cargo +stable clippy --locked -j2 --all-targets -- -D warnings
       - run: cargo +stable build --locked -j2 --release
-      - run: cd native && ../target/release/vis-lang-python manifest --check
+      - run: target/release/vis-lang-python manifest --check
       - name: Pack reviewed declaration and executable
         if: runner.os != 'Windows'
         env:
@@ -41,7 +41,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p staging/bin
-          cp native/vis-extension.json staging/
+          cp vis-extension.json staging/
           cp target/release/vis-lang-python staging/bin/
           tar -czf "vis-lang-python-$TARGET.tar.gz" -C staging vis-extension.json bin/vis-lang-python
           wc -c staging/bin/vis-lang-python
@@ -49,19 +49,35 @@ jobs:
         if: runner.os == 'Windows'
         env:
           TARGET: ${{ matrix.target }}
-        run: |
-          python - <<'PY'
-          import json, os, zipfile
-          from pathlib import Path
-          manifest = json.loads(Path('native/vis-extension.json').read_text(encoding='utf-8'))
-          entry = 'bin/vis-lang-python.exe'
-          manifest['implementations']['native']['entry'] = entry
-          with zipfile.ZipFile('vis-lang-python-' + os.environ['TARGET'] + '.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-              archive.writestr('vis-extension.json', json.dumps(manifest))
-              archive.write('target/release/vis-lang-python.exe', entry)
-          PY
+        run: python pack_windows.py "vis-lang-python-$TARGET.zip"
       - uses: actions/upload-artifact@v7
         with:
           name: vis-lang-python-${{ matrix.target }}
           path: vis-lang-python-${{ matrix.target }}.${{ startsWith(matrix.target, 'windows') && 'zip' || 'tar.gz' }}
           if-no-files-found: error
+
+  publish:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vis-lang-python-*
+          merge-multiple: true
+          path: dist
+      - name: Write index from built assets
+        run: python3 release_index.py
+      - name: Upload to the tagged release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/*
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "$GITHUB_REF_NAME" dist/*
+          fi

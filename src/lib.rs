@@ -2,10 +2,12 @@
 //! hooks that keep the workspace parseable.
 
 pub mod coverage;
+pub mod environment;
 pub mod errors;
 pub mod hooks;
 pub mod interpreter;
 pub mod junit;
+pub mod policy;
 pub mod project;
 pub mod prompt;
 pub mod pytest;

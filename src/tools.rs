@@ -18,11 +18,11 @@ use vis_lang::{
 
 use crate::{errors, project, pytest, repl, ruff};
 
-/// The doc of each method, as the Python entrypoint wrote it.
-const FORMAT_DOC: &str = "Format Python with the project's ruff, or the bundled one.\n\nWith source, the formatted text comes back and nothing is written. With paths, the result lists the files that differ, and is_written rewrites them.";
+/// Method descriptions included in the manifest.
+const FORMAT_DOC: &str = "Format Python with Ruff from the project or PATH.\n\nWith source, the formatted text comes back and nothing is written. With paths, the result lists the files that differ, and is_written rewrites them.";
 const LINT_DOC: &str = "Lint Python with ruff and report every finding it located.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Nothing is written then, so is_fixed needs paths.";
 const TEST_DOC: &str = "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes `coverage.json`.";
-const START_DOC: &str = "Start a persistent interpreter for this directory, or keep the live one.\n\nIts globals live between calls. A live REPL is never replaced, because its globals are the work.";
+const START_DOC: &str = "Start a persistent interpreter for this directory, or keep the live one.\n\nIts globals live between calls. A live REPL is never replaced, because its globals are the work.\n\nWith sync_dependencies enabled, uv or Poetry installs dependencies when project files change. An upgrade installs the newest versions those files allow: a pinned version stays. A live REPL refuses upgrade; stop it first.";
 const STATUS_DOC: &str = "Whether this directory has a live interpreter, and what launched it.";
 const STOP_DOC: &str = "Stop this directory's interpreter. Safe when none is running.";
 const EVAL_DOC: &str = "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Start the REPL first.";
@@ -90,7 +90,7 @@ struct FormatArgs {
     is_written: bool,
 }
 
-/// Format Python with the project's ruff, or the bundled one.
+/// Format Python with Ruff from the project or PATH.
 pub struct FormatTool;
 
 impl Tool for FormatTool {
@@ -246,6 +246,16 @@ impl Tool for RunTestsTool {
 }
 
 #[derive(Debug, Default, Deserialize, ExtensionArgs)]
+struct ReplStartArgs {
+    /// Project directory the interpreter runs in.
+    #[serde(default)]
+    cwd: String,
+    /// Install the newest versions the dependency files allow.
+    #[serde(default)]
+    upgrade: bool,
+}
+
+#[derive(Debug, Default, Deserialize, ExtensionArgs)]
 struct DirectoryArgs {
     /// Project directory the interpreter runs in.
     #[serde(default)]
@@ -266,14 +276,14 @@ impl Tool for ReplStartTool {
 
     fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
-            let args: DirectoryArgs = vis_extension::decode_args(given)?;
-            let result: ReplSession = repl::start(cx, &args.cwd).await?;
+            let args: ReplStartArgs = vis_extension::decode_args(given)?;
+            let result: ReplSession = repl::start(cx, &args.cwd, args.upgrade).await?;
             vis_extension::encode_result(result)
         })
     }
 
     fn declaration(&self) -> vis_extension::Result<Value> {
-        row::<DirectoryArgs, ReplSession>(
+        row::<ReplStartArgs, ReplSession>(
             "repl_start",
             START_DOC,
             json!({"label": "Start Python REPL", "presenter": "generic"}),

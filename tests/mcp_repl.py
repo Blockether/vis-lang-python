@@ -3,6 +3,7 @@
 import itertools
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -38,12 +39,46 @@ def probe(client, project):
     )
     send(method="notifications/initialized")
     assert any(t["name"] == "py3" for t in call("tools/list")["tools"])
+    fixtures = Path(__file__).parent / "fixtures" / "parity.json"
+    for case in json.loads(fixtures.read_text(encoding="utf-8")):
+        run(f"""actual = await py.{case["tool"]}(**{case["options"]!r})
+assert actual == {case["result"]!r}, actual""")
+    run("""from pathlib import Path
+sample = Path('test_sample.py')
+sample.write_text('def test_sample(): assert 1 == 2')
+r = await py.run_tests(paths=[str(sample)])
+assert r['failed'] == 1 and not r['is_passed'] and r['failures'], r
+sample.write_text('def test_sample(): assert True')
+r = await py.run_tests(paths=[str(sample)], coverage=True)
+assert r['is_passed'] and r['passed'] == 1 and r['coverage'], r
+sample.unlink()
+print('pytest failure, pass and coverage')""")
+    reports = Path(os.environ["VIS_HOME"]) / "extension-state"
+    previous = set(reports.rglob("syntax-*.txt"))
+    run("""from pathlib import Path
+edited = Path('repair_me.py')
+edited.write_text('x = (1 + 2')""")
+    run("""assert edited.read_text() == 'x = (1 + 2)'
+edited.write_text('x = *')""")
+    (report,) = [
+        path
+        for path in reports.rglob("syntax-*.txt")
+        if path not in previous and "repair_me.py" in path.read_text(encoding="utf-8")
+    ]
+    run("edited.unlink()")
+    assert not report.exists(), "report survived removal of the broken file"
     run(f"""s = await py.repl_start()
 assert s['is_running'] and s['directory'].endswith({project.name!r}), s
 await py.repl_eval('kept = 40')
 print(s['directory'])""")
     run("""import statistics, time
 assert (await py.repl_start(cwd='.'))['is_running']
+try:
+    await py.repl_start(upgrade=True)
+except Exception as exc:
+    assert 'live REPL' in str(exc), exc
+else:
+    raise AssertionError('upgrade replaced a live interpreter')
 times = []
 for i in range(20):
     start = time.perf_counter()
@@ -62,12 +97,31 @@ print('repair and parse refusal')""")
 assert 'timed out' in r['error'], r
 assert (await py.repl_eval('kept'))['value'] == '40'
 assert not (await py.repl_stop())['is_running']
+try:
+    await py.repl_start(upgrade=True)
+except Exception as exc:
+    assert 'sync' in str(exc), exc
+else:
+    raise AssertionError('upgrade accepted without opt-in')
 print('interrupted, kept state, stopped')""")
 
 
 if __name__ == "__main__":
     db = Path(os.environ["VIS_HOME"]).resolve() / "probe.db"
     with tempfile.TemporaryDirectory(prefix="python worker ") as directory:
+        name = "ruff.exe" if os.name == "nt" else "ruff"
+        dest = Path(directory) / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+        env = Path(directory) / ".venv"
+        subprocess.run(["uv", "venv", "--python", "3.13", str(env)], check=True)
+        python = dest / ("python.exe" if os.name == "nt" else "python")
+        subprocess.run(
+            ["uv", "pip", "install", "--python", str(python), "pytest", "coverage"],
+            check=True,
+        )
+        executable = shutil.which(name)
+        if not executable:
+            raise SystemExit("Install ruff on PATH for the parity checks.")
+        shutil.copy2(executable, dest / name)
         with subprocess.Popen(
             ["vis-agent", "mcp", "serve", "--db", str(db)],
             cwd=directory,

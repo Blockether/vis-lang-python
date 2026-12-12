@@ -58,6 +58,8 @@ struct Session {
     /// earlier worker's call left behind is never taken for ours.
     prefix: String,
     ids: u64,
+    /// What the dependency installation did before this REPL started.
+    sync: Option<crate::environment::Sync>,
     /// True while code that ignored an interrupt can still hold the driver.
     stuck: bool,
 }
@@ -266,6 +268,9 @@ fn session_of(session: &Session, is_running: bool, happened: &str) -> ReplSessio
     if session.stuck {
         detail.push("busy".into());
     }
+    if let Some(sync) = &session.sync {
+        detail.push(crate::environment::describe(sync, is_running));
+    }
     ReplSession {
         language: "python".into(),
         id: id_of(&session.cwd),
@@ -280,13 +285,29 @@ fn session_of(session: &Session, is_running: bool, happened: &str) -> ReplSessio
 ///
 /// # Errors
 /// The interpreter is missing, or it failed to come up.
-pub async fn start(cx: &CallContext, cwd: &str) -> Result<ReplSession, Error> {
+pub async fn start(cx: &CallContext, cwd: &str, upgrade: bool) -> Result<ReplSession, Error> {
     let dir = directory(cx, cwd).await?;
     if live(cx, &dir) {
+        if upgrade {
+            return Err(Error::fault(
+                "repl-live",
+                "this directory has a live REPL. Its globals are the work, so it is never replaced. Call py.repl_stop, then py.repl_start with upgrade.",
+                None,
+            ));
+        }
         return status(cx, cwd).await;
     }
+    let can_sync = crate::policy::can_sync(cx).await?;
+    if upgrade && !can_sync {
+        return Err(Error::fault(
+            "dependency-sync-off",
+            "upgrade needs dependency sync. It is off for this session, so no installer runs. Turn dependency sync on, then call py.repl_start with upgrade.",
+            None,
+        ));
+    }
+    let sync = crate::environment::sync(cx, &dir, can_sync, upgrade).await?;
     let place = rendezvous(cx, &dir).await?;
-    let cmd = interpreter::command(cx, &dir).await?;
+    let cmd = interpreter::command_with(cx, &dir, can_sync).await?;
     let quiet = if LAUNCHERS.contains(
         &Path::new(&cmd[0])
             .file_name()
@@ -320,6 +341,7 @@ pub async fn start(cx: &CallContext, cwd: &str) -> Result<ReplSession, Error> {
         cmd: displayed(&cmd),
         prefix: format!("{:x}", std::process::id()),
         ids: 0,
+        sync: Some(sync),
         stuck: false,
     };
     await_startup(cx, &mut session, quiet).await?;

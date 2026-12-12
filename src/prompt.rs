@@ -1,6 +1,6 @@
 //! What the model reads about these tools.
 
-/// The extension's prompt. Same words as the Python entrypoint.
+/// The extension's prompt.
 pub const PROMPT: &str = "Python tools, not shell (signatures: doc(name)):
 - Format -> py.format_code
 - Lint -> py.lint_code
@@ -9,3 +9,90 @@ pub const PROMPT: &str = "Python tools, not shell (signatures: doc(name)):
 - Find a live REPL -> py.repl_status (it persists between calls)
 - Evaluate with project packages -> py.repl_eval after start (not sandbox Python)
 - End REPL -> py.repl_stop";
+
+use vis_extension::{CallContext, PromptFacts};
+
+fn filename(session: &str) -> Option<String> {
+    (!session.is_empty()
+        && session.len() <= 128
+        && session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+    .then(|| format!("syntax-{session}.txt"))
+}
+
+fn render(errors: &[String], repairs: &[String]) -> String {
+    let mut text = String::new();
+    for (heading, lines) in [
+        ("Python syntax errors", errors),
+        ("Python repairs", repairs),
+    ] {
+        if lines.is_empty() {
+            continue;
+        }
+        text.push_str(heading);
+        text.push_str(":\n");
+        for line in lines.iter().take(12) {
+            text.extend(
+                line.chars()
+                    .take(150)
+                    .map(|c| if c.is_control() { ' ' } else { c }),
+            );
+            text.push('\n');
+        }
+        if lines.len() > 12 {
+            text.push_str("…\n");
+        }
+    }
+    text
+}
+
+pub(crate) async fn save(
+    cx: &CallContext,
+    errors: &[String],
+    repairs: &[String],
+) -> vis_extension::Result<()> {
+    let caller: serde_json::Value = cx.host_call("caller", ()).await?;
+    let Some(name) = caller
+        .get("session_id")
+        .and_then(|id| id.as_str())
+        .and_then(filename)
+    else {
+        return Ok(());
+    };
+    let path = cx.state_dir().await?.join(name);
+    if errors.is_empty() && repairs.is_empty() {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => (),
+        }
+    } else {
+        std::fs::write(path, render(errors, repairs))?;
+    }
+    Ok(())
+}
+
+pub async fn report(cx: &CallContext, facts: PromptFacts) -> vis_extension::Result<String> {
+    let Some(name) = filename(&facts.session_id) else {
+        return Ok(String::new());
+    };
+    let Ok(dir) = cx.state_dir().await else {
+        return Ok(String::new());
+    };
+    Ok(std::fs::read_to_string(dir.join(name)).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn separate_reports_are_bounded_and_clear_when_clean() {
+        assert_ne!(filename("session-1"), filename("session-2"));
+        assert!(filename("").is_none());
+        assert!(filename("../x").is_none());
+        assert_eq!(render(&[], &[]), "");
+        let lines = vec!["🐈".repeat(500); 100];
+        assert!(render(&lines, &lines).len() + PROMPT.len() < 16384);
+        assert!(render(&[], &["x.py: closed (".into()]).contains("x.py: closed ("));
+    }
+}

@@ -1,4 +1,4 @@
-//! The rules `tests/test_repair.py` states about a repair proposal.
+//! Rules for a repair proposal.
 
 use vis_lang_python::repair::{repair, repair_source};
 

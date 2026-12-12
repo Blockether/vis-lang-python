@@ -13,8 +13,7 @@ use vis_lang_python::{
     },
 };
 
-/// The package metadata of the release. Install reviews it, so it is the same
-/// data the Python package declared, with the native worker as its implementation.
+/// Package metadata shown at install time.
 fn metadata() -> Value {
     json!({
         "contract_version": 2,
@@ -23,7 +22,10 @@ fn metadata() -> Value {
         "description": "Python tools: ruff formatting and lint, pytest runs and a managed project REPL.",
         "category": "tools",
         "alias": "py",
-        "settings": [],
+        "settings": [{
+            "id": "sync_dependencies", "label": "Sync Python project dependencies",
+            "type": "boolean", "default": false, "scopes": ["global"]
+        }],
         "permissions": {
             "files": [{
                 "path": "${workspace}",
@@ -52,6 +54,7 @@ fn metadata() -> Value {
 fn extension() -> Extension {
     Extension::new()
         .prompt(prompt::PROMPT)
+        .prompt_callback(|cx, facts| Box::pin(prompt::report(cx, facts)))
         .tool(FormatTool)
         .tool(LintTool)
         .tool(RunTestsTool)

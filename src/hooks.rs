@@ -54,13 +54,16 @@ pub async fn after_edit(cx: &CallContext) -> Result<(), Error> {
         .unwrap_or_default();
     let now = syntax::stamps(&root)
         .map_err(|error| errors::failed(format!("the workspace cannot be read: {error}")))?;
-    cx.state_set(STAMPS, syntax::stamps_value(&now)).await?;
+    let removed = now.len() < before.len();
     let changed: Vec<PathBuf> = now
         .iter()
         .filter(|(path, stamp)| before.get(path.to_string_lossy().as_ref()) != Some(stamp))
         .map(|(path, _)| path.clone())
         .collect();
     if changed.is_empty() {
+        if removed {
+            return store(cx, &[], &[]).await;
+        }
         return Ok(());
     }
     let mut sources = Vec::new();
@@ -176,6 +179,7 @@ async fn store(
         .iter()
         .map(|finding| format!("{}: {}", finding.location(), finding.message))
         .collect();
+    crate::prompt::save(cx, &rows, repairs).await?;
     if rows.is_empty() {
         cx.state_delete(ERRORS).await?;
     } else {
