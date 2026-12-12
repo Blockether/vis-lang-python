@@ -21,9 +21,9 @@ jobs:
       - uses: actions/checkout@v6
       - uses: actions/checkout@v6
         with:
-          # Use the Vis contract revision in the runtime SDK's sdk/vis.lock.
+          # Use the same Vis schema as the native worker.
           repository: Blockether/vis
-          ref: 56063c66fac878fab9759a9ee44cc356b90885fa
+          ref: 402db5b8096627a136d7ede6e75143270a47cf74
           path: .vis-engine
       - uses: astral-sh/setup-uv@v7
         with:
@@ -38,7 +38,7 @@ jobs:
       - name: Run the tests
         run: uv run --with pytest --with pyright==1.1.414 pytest tests -q
         env:
-          VIS_CONTRACT_DIR: ${{ github.workspace }}/.vis-engine/packages/vis-contract/resources/vis-contract/schema
+          VIS_CONTRACT_DIR: ${{ github.workspace }}/.vis-engine/contract/schema
 
   versions:
     name: One version everywhere

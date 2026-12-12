@@ -119,9 +119,12 @@ pub fn branch_gaps(info: &Value, lines: &[String]) -> Vec<CoverageGap> {
 /// The path a file is reported under: relative to the project when inside it.
 fn name_of(path: &str, root: &Path) -> String {
     let named = PathBuf::from(path);
-    if named.is_absolute() {
+    if named.has_root() {
         let resolved = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        if let Ok(rest) = named.strip_prefix(&resolved) {
+        if let Ok(rest) = named
+            .strip_prefix(root)
+            .or_else(|_| named.strip_prefix(&resolved))
+        {
             return rest.to_string_lossy().replace('\\', "/");
         }
         return path.to_owned();

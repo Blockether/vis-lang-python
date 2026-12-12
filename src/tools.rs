@@ -414,7 +414,7 @@ mod tests {
         let nested = dir.join("app/src");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(dir.join("app/pyproject.toml"), "").unwrap();
-        let app = dir.join("app");
+        let app = dir.join("app").canonicalize().unwrap();
         let shown = nested.display().to_string();
         assert_eq!(root_of(&dir, "", std::slice::from_ref(&shown)), app);
         assert_eq!(root_of(&dir, &shown, &[]), app);

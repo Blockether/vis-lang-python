@@ -129,9 +129,9 @@ mod tests {
         let found = python_files(&dir.0, &[".".into()]).unwrap();
         let names: Vec<_> = found
             .iter()
-            .map(|path| path.strip_prefix(&dir.0).unwrap().display().to_string())
+            .map(|path| path.strip_prefix(&dir.0).unwrap())
             .collect();
-        assert_eq!(names, ["a.py", "b.pyi", "lib/e.py"]);
+        assert_eq!(names, ["a.py", "b.pyi", "lib/e.py"].map(Path::new));
         assert_eq!(
             python_files(&dir.0, &[dir.0.join("a.py").display().to_string()])
                 .unwrap()

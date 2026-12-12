@@ -65,6 +65,7 @@ class _Capture(io.TextIOWrapper):
             io.BytesIO(),
             encoding="utf-8",
             errors="backslashreplace",
+            newline="\n",
             write_through=True,
         )
 
