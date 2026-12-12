@@ -631,6 +631,13 @@ mod tests {
         assert_eq!(set["out"], "hi\n");
         let kept = ask(json!({"code": "x + 1", "id": "c"}));
         assert_eq!(kept["value"], "42");
+        let multi = ask(json!({"code":"a = 40\na + 2", "id":"multi"}));
+        assert_eq!(multi["value"], "42");
+        let raised = ask(json!({"code":"a += 1\nraise SyntaxError('runtime')", "id":"runtime"}));
+        assert!(raised["syntax"].is_null());
+        let invalid = ask(json!({"code":"a += 1\nreturn 1", "id":"bad"}));
+        assert_eq!(invalid["syntax"]["line"], 2);
+        assert_eq!(ask(json!({"code":"a", "id":"once"}))["value"], "41");
         let large = ask(json!({"code": "print('a' * 200000)", "id": "big"}));
         assert_eq!(large["out"].as_str().unwrap().len(), 200001);
         assert!(answer(&path, "c").is_none());

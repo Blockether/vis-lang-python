@@ -89,12 +89,13 @@ def _repr(value):
     return said[:8000]
 
 
-def _parse(code):
-    """The code as one module, or one expression whose value comes back."""
-    try:
-        return ast.parse(code, "<repl>", "eval"), True
-    except SyntaxError:
-        return ast.parse(code, "<repl>", "exec"), False
+def _compile(code):
+    """Compile both parts before running either, so a syntax error runs nothing."""
+    module = ast.parse(code, "<repl>", "exec")
+    last = None
+    if module.body and isinstance(module.body[-1], ast.Expr):
+        last = compile(ast.Expression(module.body.pop().value), "<repl>", "eval")
+    return compile(module, "<repl>", "exec") if module.body else None, last
 
 
 def _syntax_error(ex):
@@ -112,15 +113,18 @@ def _run(code):
     value, ok, exc, syntax = None, True, "", None
     _busy[0] = True
     try:
-        tree, is_expression = _parse(code)
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            if is_expression:
-                value = eval(compile(tree, "<repl>", "eval"), _G)
-            else:
-                exec(compile(tree, "<repl>", "exec"), _G)
+            try:
+                prefix, last = _compile(code)
+            except SyntaxError as ex:
+                syntax = _syntax_error(ex)
+                raise
+            if prefix is not None:
+                exec(prefix, _G)
+            if last is not None:
+                value = eval(last, _G)
     except BaseException as ex:
         ok = False
-        syntax = _syntax_error(ex)
         if syntax is None:
             exc = traceback.format_exc()
         else:
