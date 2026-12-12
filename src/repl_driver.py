@@ -1,0 +1,218 @@
+"""The eval server this extension keeps in a project interpreter.
+
+One JSON request per line comes in on stdin, each answer replaces answer.json atomically. Globals live between evaluations, so this is a REPL and not a series
+of scripts. User code never reaches the protocol channels: its stdin reads
+nothing, and its stdout goes to the log on stderr.
+"""
+
+import _thread
+import ast
+import contextlib
+import io
+import json
+import os
+import pprint
+import queue
+import signal
+import sys
+import threading
+import time
+import traceback
+
+_G = {"__name__": "__vis_repl__"}
+
+_REQUESTS = os.fdopen(os.dup(0), "r", encoding="utf-8")
+_ANSWER = os.path.join(os.environ["VIS_LANG_RENDEZVOUS"], "answer.json")
+_null = os.open(os.devnull, os.O_RDONLY)
+os.dup2(_null, 0)
+os.close(_null)
+os.dup2(2, 1)
+try:
+    sys.stdout.reconfigure(line_buffering=True)
+except Exception:
+    pass
+
+_busy = [False]
+_EVAL_THREAD = threading.get_ident()
+
+
+def _on_sigint(signum, frame):
+    # Only an eval stops. A signal that arrives between requests is dropped.
+    if _busy[0]:
+        raise KeyboardInterrupt
+
+
+signal.signal(signal.SIGINT, _on_sigint)
+
+
+def _read_requests(inbox):
+    for line in _REQUESTS:
+        if line.strip() == "!":
+            if _busy[0]:
+                if hasattr(signal, "pthread_kill"):
+                    signal.pthread_kill(_EVAL_THREAD, signal.SIGINT)
+                else:
+                    _thread.interrupt_main()
+        else:
+            inbox.put(line)
+    inbox.put(None)
+
+
+class _Capture(io.TextIOWrapper):
+    # A real text stream, so code can call reconfigure() or write to .buffer.
+    def __init__(self):
+        super().__init__(
+            io.BytesIO(),
+            encoding="utf-8",
+            errors="backslashreplace",
+            write_through=True,
+        )
+
+    def getvalue(self):
+        try:
+            self.flush()
+            return self.buffer.getvalue().decode("utf-8", "replace")
+        except ValueError:
+            return ""
+
+
+def _repr(value):
+    try:
+        said = repr(value)
+        # A long container reads better laid out by pprint, one item per line;
+        # text stays one literal and a huge value keeps its plain repr.
+        if 88 < len(said) <= 8000 and not isinstance(value, (str, bytes, bytearray)):
+            said = pprint.pformat(value, width=88, sort_dicts=False)
+    except Exception as ex:
+        said = "<unreprable " + type(value).__name__ + ": " + str(ex) + ">"
+    return said[:8000]
+
+
+def _parse(code):
+    """The code as one module, or one expression whose value comes back."""
+    try:
+        return ast.parse(code, "<repl>", "eval"), True
+    except SyntaxError:
+        return ast.parse(code, "<repl>", "exec"), False
+
+
+def _syntax_error(ex):
+    if not isinstance(ex, SyntaxError):
+        return None
+    return {
+        "line": ex.lineno or 0,
+        "column": ex.offset or 0,
+        "message": ex.msg or "invalid syntax",
+    }
+
+
+def _run(code):
+    out, err = _Capture(), _Capture()
+    value, ok, exc, syntax = None, True, "", None
+    _busy[0] = True
+    try:
+        tree, is_expression = _parse(code)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            if is_expression:
+                value = eval(compile(tree, "<repl>", "eval"), _G)
+            else:
+                exec(compile(tree, "<repl>", "exec"), _G)
+    except BaseException as ex:
+        ok = False
+        syntax = _syntax_error(ex)
+        if syntax is None:
+            exc = traceback.format_exc()
+        else:
+            exc = "".join(traceback.format_exception_only(type(ex), ex))
+    finally:
+        _busy[0] = False
+    return {
+        "ok": ok,
+        "out": out.getvalue(),
+        "err": err.getvalue(),
+        "value": (_repr(value) if value is not None else None),
+        "type": (type(value).__name__ if value is not None else None),
+        "exc": exc,
+        "syntax": syntax,
+    }
+
+
+def _answer(res):
+    with open(_ANSWER + ".tmp", "w", encoding="utf-8") as output:
+        json.dump(res, output)
+    os.replace(_ANSWER + ".tmp", _ANSWER)
+
+
+def _serve(line):
+    line = line.strip()
+    if not line:
+        return
+    try:
+        req = json.loads(line)
+    except Exception:
+        _answer({"ok": False, "exc": "bad request"})
+        return
+    res = (
+        {"ok": True, "pong": True}
+        if req.get("op") == "ping"
+        else _run(req.get("code", ""))
+    )
+    if "id" in req:
+        res["id"] = req["id"]
+    _answer(res)
+
+
+# The REPL ends itself after VIS_LANG_IDLE_S seconds (default 900, 0 = never)
+# without a request, but never while a request runs.
+_activity = {"serving": False, "since": time.monotonic()}
+_activity_gate = threading.Lock()
+
+
+def _idle_limit():
+    try:
+        return max(0.0, float(os.environ.get("VIS_LANG_IDLE_S") or 900))
+    except ValueError:
+        return 900.0
+
+
+def _mark(serving):
+    with _activity_gate:
+        _activity["serving"] = serving
+        _activity["since"] = time.monotonic()
+
+
+def _watch_idle(limit):
+    while True:
+        time.sleep(min(60.0, max(0.05, limit / 10)))
+        with _activity_gate:
+            if _activity["serving"] or time.monotonic() - _activity["since"] < limit:
+                continue
+            os.write(
+                2,
+                (
+                    "vis-lang-python: no request for %g s, so the REPL ends\n" % limit
+                ).encode(),
+            )
+            os._exit(0)
+
+
+def _main():
+    limit = _idle_limit()
+    if limit > 0:
+        threading.Thread(
+            target=_watch_idle, args=(limit,), name="vis-repl-idle", daemon=True
+        ).start()
+    inbox = queue.SimpleQueue()
+    threading.Thread(target=_read_requests, args=(inbox,), daemon=True).start()
+    while (line := inbox.get()) is not None:
+        _mark(True)
+        try:
+            _serve(line)
+        except KeyboardInterrupt:
+            # A late interrupt for an eval that already ended. The REPL lives on.
+            pass
+        finally:
+            _mark(False)
+
+
+_main()

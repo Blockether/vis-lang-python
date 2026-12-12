@@ -1,0 +1,423 @@
+//! The Python tools this extension exports.
+//!
+//! Each tool is one method of the `py` group. The manifest derives its
+//! parameters from the argument struct and its result from the contract type,
+//! so the declaration cannot drift from what the tool reads.
+
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use vis_extension::{
+    CallContext, Error, ExtensionArgs, HandlerFuture, Tool, manifest,
+    manifest::ExtensionArgs as ArgsSchema, schemars,
+};
+use vis_lang::{
+    FormatResult, LintResult, OneOrMany, ReplResult, ReplSession, TestResult, project_root,
+};
+
+use crate::{errors, project, pytest, repl, ruff};
+
+/// The doc of each method, as the Python entrypoint wrote it.
+const FORMAT_DOC: &str = "Format Python with the project's ruff, or the bundled one.\n\nWith source, the formatted text comes back and nothing is written. With paths, the result lists the files that differ, and is_written rewrites them.";
+const LINT_DOC: &str = "Lint Python with ruff and report every finding it located.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Nothing is written then, so is_fixed needs paths.";
+const TEST_DOC: &str = "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes `coverage.json`.";
+const START_DOC: &str = "Start a persistent interpreter for this directory, or keep the live one.\n\nIts globals live between calls. A live REPL is never replaced, because its globals are the work.";
+const STATUS_DOC: &str = "Whether this directory has a live interpreter, and what launched it.";
+const STOP_DOC: &str = "Stop this directory's interpreter. Safe when none is running.";
+const EVAL_DOC: &str = "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Start the REPL first.";
+
+/// How long an eval waits for its answer by default.
+pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 30_000;
+
+/// The directory a call reads relative names from.
+///
+/// # Errors
+/// The host refused the root, or the session has none.
+async fn workspace(cx: &CallContext) -> Result<PathBuf, Error> {
+    cx.session_root()
+        .await?
+        .ok_or_else(|| errors::failed("the session has no working directory"))
+}
+
+/// The project of one call: `cwd` when given, else the first path.
+fn root_of(workspace: &Path, cwd: &str, paths: &[String]) -> PathBuf {
+    let start = if cwd.trim().is_empty() {
+        paths.first().map_or(".", String::as_str)
+    } else {
+        cwd
+    };
+    project_root(&project::absolute(start, workspace), &project::MARKERS)
+}
+
+/// Every Python file under `paths`, or an error naming the empty answer.
+fn python_files(root: &Path, paths: &[String]) -> Result<Vec<PathBuf>, Error> {
+    let files = project::python_files(root, paths)
+        .map_err(|error| errors::failed(format!("the paths cannot be read: {error}")))?;
+    if files.is_empty() {
+        return Err(errors::arguments("no Python file in the given paths"));
+    }
+    Ok(files)
+}
+
+/// A method row: the schema the SDK derives, plus the Activity and the tag.
+fn row<A: ArgsSchema, T: schemars::JsonSchema>(
+    id: &str,
+    doc: &str,
+    activity: Value,
+    tag: &str,
+) -> vis_extension::Result<Value> {
+    let mut row = manifest::tool_declaration::<A, T>(id, doc)?;
+    let fields = row.as_object_mut().ok_or(Error::InvalidResult)?;
+    fields.insert("activity".into(), activity);
+    fields.insert("tag".into(), json!(tag));
+    Ok(row)
+}
+
+#[derive(Debug, Default, Deserialize, ExtensionArgs)]
+struct FormatArgs {
+    /// Files or directories to format.
+    #[serde(default, alias = "path", alias = "file", alias = "files")]
+    paths: OneOrMany,
+    /// Format this text instead of files.
+    #[serde(default, alias = "code")]
+    source: String,
+    /// Project directory; inferred from paths when empty.
+    #[serde(default)]
+    cwd: String,
+    /// Rewrite the files that differ.
+    #[serde(default, alias = "write", alias = "written")]
+    is_written: bool,
+}
+
+/// Format Python with the project's ruff, or the bundled one.
+pub struct FormatTool;
+
+impl Tool for FormatTool {
+    fn id(&self) -> &'static str {
+        "format_code"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: FormatArgs = vis_extension::decode_args(given)?;
+            let workspace = workspace(cx).await?;
+            let paths = args.paths.0;
+            let root = root_of(&workspace, &args.cwd, &paths);
+            let result: FormatResult = if args.source.is_empty() {
+                let files = python_files(&root, &paths)?;
+                ruff::format_files(cx, &files, &root, args.is_written).await?
+            } else {
+                ruff::format_source(cx, &args.source, &root, "").await?
+            };
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<FormatArgs, FormatResult>(
+            "format_code",
+            FORMAT_DOC,
+            json!({"label": "Format Python code", "presenter": "format", "show_start": false}),
+            "mutation",
+        )
+    }
+}
+
+#[derive(Debug, Default, Deserialize, ExtensionArgs)]
+struct LintArgs {
+    /// Files or directories to lint.
+    #[serde(default, alias = "path", alias = "file", alias = "files")]
+    paths: OneOrMany,
+    /// Lint this text instead of files.
+    #[serde(default, alias = "code")]
+    source: String,
+    /// Project directory; inferred from paths when empty.
+    #[serde(default)]
+    cwd: String,
+    /// Apply ruff's safe fixes first.
+    #[serde(default, alias = "fix", alias = "fixed")]
+    is_fixed: bool,
+}
+
+/// Lint Python with ruff and report every finding it located.
+pub struct LintTool;
+
+impl Tool for LintTool {
+    fn id(&self) -> &'static str {
+        "lint_code"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: LintArgs = vis_extension::decode_args(given)?;
+            let workspace = workspace(cx).await?;
+            let paths = args.paths.0;
+            let root = root_of(&workspace, &args.cwd, &paths);
+            let result: LintResult = if args.source.is_empty() {
+                let files = python_files(&root, &paths)?;
+                ruff::check_files(cx, &files, &root, args.is_fixed).await?
+            } else {
+                if args.is_fixed {
+                    return Err(errors::arguments(
+                        "is_fixed rewrites files; pass paths to apply fixes",
+                    ));
+                }
+                ruff::check_source(cx, &args.source, &root, "").await?
+            };
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<LintArgs, LintResult>(
+            "lint_code",
+            LINT_DOC,
+            json!({"label": "Lint Python code", "presenter": "lint"}),
+            "verification",
+        )
+    }
+}
+
+#[derive(Debug, Default, Deserialize, ExtensionArgs)]
+struct TestArgs {
+    /// Test files or directories; pytest discovers when empty.
+    #[serde(default, alias = "path", alias = "file", alias = "files")]
+    paths: OneOrMany,
+    /// Project directory; inferred from paths when empty.
+    #[serde(default)]
+    cwd: String,
+    /// Value for pytest's -k selection.
+    #[serde(default, alias = "k", alias = "keywords")]
+    keyword: String,
+    /// Stop after this many failures (pytest --maxfail); 0 runs every test.
+    #[serde(default, alias = "maxfail", alias = "max_fail")]
+    max_failures: u32,
+    /// Also measure coverage: lines, branches and gaps (coverage.py).
+    #[serde(default)]
+    coverage: bool,
+}
+
+/// Run pytest under the project's interpreter or system Python 3.12 or newer.
+pub struct RunTestsTool;
+
+impl Tool for RunTestsTool {
+    fn id(&self) -> &'static str {
+        "run_tests"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: TestArgs = vis_extension::decode_args(given)?;
+            let workspace = workspace(cx).await?;
+            let paths = args.paths.0;
+            let root = root_of(&workspace, &args.cwd, &paths);
+            let options = pytest::Options {
+                paths: &paths,
+                root: &root,
+                keyword: &args.keyword,
+                max_failures: args.max_failures,
+            };
+            let result: TestResult = pytest::run(cx, &options, args.coverage).await?;
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<TestArgs, TestResult>(
+            "run_tests",
+            TEST_DOC,
+            json!({"label": "Run Python tests", "presenter": "tests"}),
+            "verification",
+        )
+    }
+}
+
+#[derive(Debug, Default, Deserialize, ExtensionArgs)]
+struct DirectoryArgs {
+    /// Project directory the interpreter runs in.
+    #[serde(default)]
+    cwd: String,
+}
+
+/// Start a persistent interpreter for a directory, or keep the live one.
+pub struct ReplStartTool;
+
+impl Tool for ReplStartTool {
+    fn id(&self) -> &'static str {
+        "repl_start"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: DirectoryArgs = vis_extension::decode_args(given)?;
+            let result: ReplSession = repl::start(cx, &args.cwd).await?;
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<DirectoryArgs, ReplSession>(
+            "repl_start",
+            START_DOC,
+            json!({"label": "Start Python REPL", "presenter": "generic"}),
+            "mutation",
+        )
+    }
+}
+
+/// Whether a directory has a live interpreter, and what launched it.
+pub struct ReplStatusTool;
+
+impl Tool for ReplStatusTool {
+    fn id(&self) -> &'static str {
+        "repl_status"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: DirectoryArgs = vis_extension::decode_args(given)?;
+            let result: ReplSession = repl::status(cx, &args.cwd).await?;
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<DirectoryArgs, ReplSession>(
+            "repl_status",
+            STATUS_DOC,
+            json!({"label": "Check Python REPL", "presenter": "generic", "show_start": false}),
+            "observation",
+        )
+    }
+}
+
+/// Stop a directory's interpreter. Safe when none is running.
+pub struct ReplStopTool;
+
+impl Tool for ReplStopTool {
+    fn id(&self) -> &'static str {
+        "repl_stop"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: DirectoryArgs = vis_extension::decode_args(given)?;
+            let result: ReplSession = repl::stop(cx, &args.cwd).await?;
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<DirectoryArgs, ReplSession>(
+            "repl_stop",
+            STOP_DOC,
+            json!({"label": "Stop Python REPL", "presenter": "generic", "show_start": false}),
+            "mutation",
+        )
+    }
+}
+
+#[derive(Debug, Default, Deserialize, ExtensionArgs)]
+struct EvalArgs {
+    /// Python source to evaluate.
+    #[serde(default, alias = "source")]
+    code: String,
+    /// Project directory the interpreter runs in.
+    #[serde(default)]
+    cwd: String,
+    /// Milliseconds to wait for the answer.
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+/// Evaluate code in the live interpreter, keeping globals between calls.
+pub struct ReplEvalTool;
+
+impl Tool for ReplEvalTool {
+    fn id(&self) -> &'static str {
+        "repl_eval"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: EvalArgs = vis_extension::decode_args(given)?;
+            let timeout = args.timeout_ms.unwrap_or(DEFAULT_EVAL_TIMEOUT_MS);
+            let result: ReplResult = repl::eval(cx, &args.cwd, &args.code, timeout).await?;
+            vis_extension::encode_result(result)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<EvalArgs, ReplResult>(
+            "repl_eval",
+            EVAL_DOC,
+            json!({"label": "Evaluate in Python REPL", "presenter": "repl"}),
+            "mutation",
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_may_come_as_one_name_a_list_or_an_alias() {
+        let one: FormatArgs = serde_json::from_value(json!({"path": "a.py"})).unwrap();
+        assert_eq!(one.paths.0, ["a.py"]);
+        let many: FormatArgs = serde_json::from_value(json!({"files": ["a.py", "pkg"]})).unwrap();
+        assert_eq!(many.paths.0, ["a.py", "pkg"]);
+        let none: LintArgs = serde_json::from_value(json!({})).unwrap();
+        assert!(none.paths.0.is_empty());
+        let tests: TestArgs = serde_json::from_value(json!({"k": "slow", "maxfail": 2})).unwrap();
+        assert_eq!((tests.keyword.as_str(), tests.max_failures), ("slow", 2));
+        let fixed: LintArgs = serde_json::from_value(json!({"fix": true})).unwrap();
+        assert!(fixed.is_fixed);
+        let written: FormatArgs = serde_json::from_value(json!({"written": true})).unwrap();
+        assert!(written.is_written);
+        let evaluated: EvalArgs = serde_json::from_value(json!({"source": "x"})).unwrap();
+        assert_eq!(evaluated.code, "x");
+    }
+
+    #[test]
+    fn the_project_of_a_call_is_the_nearest_marker_above_it() {
+        let dir = std::env::temp_dir().join(format!("vis-py-root-{}", std::process::id()));
+        let nested = dir.join("app/src");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(dir.join("app/pyproject.toml"), "").unwrap();
+        let app = dir.join("app");
+        let shown = nested.display().to_string();
+        assert_eq!(root_of(&dir, "", std::slice::from_ref(&shown)), app);
+        assert_eq!(root_of(&dir, &shown, &[]), app);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

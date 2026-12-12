@@ -1,0 +1,17 @@
+//! Python formatting, lint, tests, project selection, a managed REPL and the edit
+//! hooks that keep the workspace parseable.
+
+pub mod coverage;
+pub mod errors;
+pub mod hooks;
+pub mod interpreter;
+pub mod junit;
+pub mod project;
+pub mod prompt;
+pub mod pytest;
+pub mod repl;
+pub mod ruff;
+pub mod scanner;
+pub mod shell;
+pub mod syntax;
+pub mod tools;
