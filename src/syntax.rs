@@ -17,18 +17,19 @@ use vis_lang::{Diagnostic, SyntaxResult};
 use crate::{errors, interpreter};
 
 /// The program that compiles each source and prints one JSON row per failure.
-const CHECK: &str = "import json, sys\n\
-rows = json.load(sys.stdin)\n\
-out = []\n\
-for path, text in rows:\n\
-    try:\n\
-        compile(text, path, 'exec')\n\
-    except SyntaxError as error:\n\
-        out.append({'path': path, 'line': error.lineno or 0,\n\
-                    'column': error.offset or 0, 'message': error.msg or 'invalid syntax'})\n\
-    except ValueError as error:\n\
-        out.append({'path': path, 'line': 0, 'column': 0, 'message': str(error)})\n\
-print(json.dumps(out))\n";
+const CHECK: &str = r"import json, sys
+rows = json.load(sys.stdin)
+out = []
+for path, text in rows:
+    try:
+        compile(text, path, 'exec')
+    except SyntaxError as error:
+        out.append({'path': path, 'line': error.lineno or 0,
+                    'column': error.offset or 0, 'message': error.msg or 'invalid syntax'})
+    except ValueError as error:
+        out.append({'path': path, 'line': 0, 'column': 0, 'message': str(error)})
+print(json.dumps(out))
+";
 
 /// One parser answer.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -91,11 +92,7 @@ pub async fn check(
         "-c".to_owned(),
         CHECK.to_owned(),
     ]);
-    let rows: Vec<[String; 2]> = sources
-        .iter()
-        .map(|(path, text)| [path.clone(), text.clone()])
-        .collect();
-    let body = serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into());
+    let body = serde_json::to_string(sources).map_err(|error| errors::failed(error.to_string()))?;
     let done = vis_lang::run(cx, argv)
         .cwd(root)
         .stdin(body)
@@ -335,10 +332,28 @@ mod tests {
 
     #[test]
     fn the_parser_answers_when_python_is_installed() {
-        // The check needs a real interpreter; without one the test says nothing.
-        let found = std::process::Command::new("sh")
-            .args(["-c", "command -v python3"])
-            .output();
-        assert!(found.is_ok());
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let program = if cfg!(windows) { "python" } else { "python3" };
+        let mut child = Command::new(program)
+            .args(["-I", "-S", "-c", CHECK])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(br#"[["ok.py","a = 1"],["broken.py","f(1"]]"#)
+            .unwrap();
+        let answer = child.wait_with_output().unwrap();
+        assert!(answer.status.success());
+        let findings: Vec<Finding> = serde_json::from_slice(&answer.stdout).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].path, "broken.py");
+        assert_eq!(findings[0].line, 1);
     }
 }

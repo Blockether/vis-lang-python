@@ -85,33 +85,40 @@ async fn repair(
     sources: &[(PathBuf, String)],
     found: &[syntax::Finding],
 ) -> Result<(Vec<syntax::Finding>, Vec<String>), Error> {
-    let mut left = Vec::new();
+    let files: std::collections::HashMap<_, _> = sources
+        .iter()
+        .map(|pair| (syntax::shown(root, &pair.0), pair))
+        .collect();
+    let candidates: Vec<_> = found
+        .iter()
+        .filter_map(|finding| {
+            let (_, text) = files.get(&finding.path)?;
+            Some((finding.path.clone(), syntax::closed(text)?))
+        })
+        .collect();
+    // One interpreter invocation checks all proposals, even for a bulk edit.
+    let rejected = syntax::check(cx, root, &candidates)
+        .await?
+        .into_iter()
+        .map(|finding| finding.path)
+        .collect::<std::collections::HashSet<_>>();
+    let mut accepted = std::collections::HashSet::new();
     let mut repairs = Vec::new();
-    for finding in found {
-        let Some((path, text)) = sources
-            .iter()
-            .find(|(path, _)| syntax::shown(root, path) == finding.path)
-        else {
-            left.push(finding.clone());
+    for (name, fixed) in candidates {
+        let Some((path, text)) = files.get(&name) else {
             continue;
         };
-        let Some(fixed) = syntax::closed(text) else {
-            left.push(finding.clone());
-            continue;
-        };
-        let is_clean = syntax::check(cx, root, &[(finding.path.clone(), fixed.clone())])
-            .await?
-            .is_empty();
-        if !is_clean || !write_back(path, text, &fixed) {
-            left.push(finding.clone());
-            continue;
+        if !rejected.contains(&name) && write_back(path, text, &fixed) {
+            let note = appended(text, &fixed);
+            repairs.push(format!("{name}: closed the block a line left open{note}"));
+            accepted.insert(name);
         }
-        let note = appended(text, &fixed);
-        repairs.push(format!(
-            "{}: closed the block a line left open{note}",
-            finding.path
-        ));
     }
+    let left = found
+        .iter()
+        .filter(|finding| !accepted.contains(&finding.path))
+        .cloned()
+        .collect();
     Ok((left, repairs))
 }
 
@@ -140,8 +147,22 @@ fn write_back(path: &Path, before: &str, fixed: &str) -> bool {
             .and_then(|name| name.to_str())
             .unwrap_or("py")
     ));
-    let written =
-        std::fs::write(&temporary, fixed).is_ok() && std::fs::rename(&temporary, path).is_ok();
+    use std::io::Write;
+    let Ok(meta) = path.symlink_metadata() else {
+        return false;
+    };
+    if !meta.is_file() || meta.permissions().readonly() {
+        return false;
+    }
+    let Ok(mut file) = std::fs::File::create_new(&temporary) else {
+        return false;
+    };
+    let ready = file.set_permissions(meta.permissions()).is_ok()
+        && file.write_all(fixed.as_bytes()).is_ok();
+    drop(file);
+    let written = ready
+        && std::fs::read_to_string(path).is_ok_and(|text| text == before)
+        && std::fs::rename(&temporary, path).is_ok();
     if !written {
         let _ = std::fs::remove_file(&temporary);
     }
@@ -216,6 +237,18 @@ mod tests {
     fn a_repair_note_names_what_it_added() {
         assert_eq!(appended("f(1\n", "f(1\n)\n"), " (added: ))");
         assert_eq!(appended("x\n", "x\n"), "");
+    }
+
+    #[test]
+    fn a_repair_leaves_an_existing_scratch_file_alone() {
+        let dir = scratch("collision");
+        let file = dir.0.join("a.py");
+        let other = dir.0.join("a.py.vis-tmp");
+        std::fs::write(&file, "f(1").unwrap();
+        std::fs::write(&other, "not ours").unwrap();
+        assert!(!write_back(&file, "f(1", "f(1)"));
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "not ours");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "f(1");
     }
 
     #[test]
