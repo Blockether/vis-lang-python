@@ -216,6 +216,13 @@ mod tests {
         let dir = scratch("stamps");
         std::fs::write(dir.0.join("a.py"), "x = 1\n").unwrap();
         std::fs::write(dir.0.join("b.txt"), "not python\n").unwrap();
+        // Two writes can share one timestamp on Windows. Set the baseline explicitly.
+        std::fs::File::options()
+            .write(true)
+            .open(dir.0.join("a.py"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .unwrap();
         let first = syntax::stamps(&dir.0).unwrap();
         assert_eq!(first.len(), 1);
         std::fs::write(dir.0.join("a.py"), "x = 2\n").unwrap();
