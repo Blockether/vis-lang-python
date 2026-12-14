@@ -1,16 +1,59 @@
 {
   "$defs": {
     "sdk_1_0": {
+      "properties": {
+        "column": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "position": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "position",
+        "path",
+        "line",
+        "column"
+      ],
+      "type": "object"
+    },
+    "sdk_1_1": {
       "description": "One located finding from a linter, compiler or formatter.",
       "properties": {
+        "also": {
+          "items": {
+            "$ref": "#/$defs/sdk_1_0"
+          },
+          "type": "array"
+        },
         "column": {
           "description": "1-based column, or 0 when the tool located nothing.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "level": {
-          "$ref": "#/$defs/sdk_1_1"
+          "$ref": "#/$defs/sdk_1_2"
         },
         "line": {
           "description": "1-based line, or 0 when the tool located nothing.",
@@ -42,7 +85,7 @@
       ],
       "type": "object"
     },
-    "sdk_1_1": {
+    "sdk_1_2": {
       "description": "How bad a finding is.",
       "enum": [
         "error",
@@ -192,6 +235,20 @@
     "sdk_6_3": {
       "description": "One failing test.",
       "properties": {
+        "also": {
+          "items": {
+            "$ref": "#/$defs/sdk_6_4"
+          },
+          "type": "array"
+        },
+        "count": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "line": {
           "description": "1-based line, or 0 when the runner located nothing.",
           "format": "uint32",
@@ -216,6 +273,33 @@
         "path",
         "line",
         "message"
+      ],
+      "type": "object"
+    },
+    "sdk_6_4": {
+      "properties": {
+        "line": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "position": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "test": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "position",
+        "test",
+        "path",
+        "line"
       ],
       "type": "object"
     }
@@ -422,7 +506,7 @@
               "diagnostics": {
                 "description": "The findings, in file order.",
                 "items": {
-                  "$ref": "#/$defs/sdk_1_0"
+                  "$ref": "#/$defs/sdk_1_1"
                 },
                 "type": "array"
               },
