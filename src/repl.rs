@@ -756,11 +756,10 @@ mod tests {
 
     #[test]
     fn the_driver_keeps_globals_and_answers_one_json_line_per_request() {
-        let Some(python) = python() else {
-            return;
-        };
+        let python = python().expect("Python is required for the driver test");
         let place = std::env::temp_dir().join(format!("vis-repl-driver-{}", std::process::id()));
         std::fs::create_dir_all(&place).unwrap();
+        let log = place.join("stderr.log");
         let driver = place.join("driver.py");
         std::fs::write(&driver, DRIVER).unwrap();
         let mut child = Command::new(python)
@@ -768,8 +767,8 @@ mod tests {
             .env("VIS_LANG_RENDEZVOUS", &place)
             .env("VIS_LANG_IDLE_S", "60")
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
         let mut input = child.stdin.take().unwrap();
@@ -782,7 +781,15 @@ mod tests {
                 if let Some(reply) = answer(&path, request["id"].as_str().unwrap()) {
                     break reply;
                 }
-                assert!(began.elapsed() < Duration::from_secs(5));
+                if child.try_wait().unwrap().is_some() || began.elapsed() >= Duration::from_secs(5)
+                {
+                    let _ = child.kill();
+                    let status = child.wait().unwrap();
+                    panic!(
+                        "driver did not answer {request} ({status}): {}",
+                        std::fs::read_to_string(&log).unwrap()
+                    );
+                }
                 std::thread::sleep(Duration::from_millis(2));
             }
         };
@@ -815,8 +822,18 @@ mod tests {
                 .unwrap()
                 .contains("ZeroDivisionError")
         );
+        let retry = ask(json!({"id": "retry", "code": concat!(
+            "import os\n",
+            "real_replace = os.replace\n",
+            "def blocked_once(source, target):\n",
+            "    os.replace = real_replace\n",
+            "    raise PermissionError('reply file temporarily busy')\n",
+            "os.replace = blocked_once\n",
+            "42",
+        )}));
+        assert_eq!(retry["value"], "42");
         drop(input);
-        child.wait().unwrap();
+        assert!(child.wait().unwrap().success());
         std::fs::remove_dir_all(&place).ok();
     }
 }

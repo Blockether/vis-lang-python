@@ -143,7 +143,17 @@ def _run(code):
 def _answer(res):
     with open(_ANSWER + ".tmp", "w", encoding="utf-8") as output:
         json.dump(res, output)
-    os.replace(_ANSWER + ".tmp", _ANSWER)
+    # Windows can refuse to replace the reply while the worker is reading it.
+    # Retry only a transient permission error; never run the request again.
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.replace(_ANSWER + ".tmp", _ANSWER)
+            break
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
 
 
 def _serve(line):

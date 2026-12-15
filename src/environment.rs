@@ -99,23 +99,28 @@ pub enum Plan {
     Install(&'static str),
 }
 
-/// The file states of one project, as `modified:size` per dependency file.
+/// A stable content fingerprint for each dependency file.
 #[must_use]
 pub fn fingerprint(root: &Path) -> BTreeMap<String, String> {
     let mut found = BTreeMap::new();
     for name in DEPENDENCY_FILES {
-        let Ok(meta) = std::fs::metadata(root.join(name)) else {
-            continue;
-        };
-        if !meta.is_file() {
+        let path = root.join(name);
+        if !path.is_file() {
             continue;
         }
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |elapsed| elapsed.as_nanos());
-        found.insert((*name).to_owned(), format!("{modified}:{}", meta.len()));
+        // FNV-1a is stable across launches; this stamp is not a security check.
+        let digest = std::fs::read(path).map_or_else(
+            |_| "unreadable".to_owned(),
+            |bytes| {
+                let hash = bytes
+                    .into_iter()
+                    .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+                    });
+                format!("{hash:016x}")
+            },
+        );
+        found.insert(name.to_owned(), digest);
     }
     found
 }
@@ -460,18 +465,22 @@ mod tests {
         let project = project("fingerprint-same-length");
         let root = &project.0;
         let name = root.join("pyproject.toml");
-        std::fs::write(&name, "[project]\nname = \"aa\"\n").unwrap();
-        let before = fingerprint(root);
-        std::fs::write(&name, "[project]\nname = \"bb\"\n").unwrap();
-        let after = fingerprint(root);
-        let size = |files: &BTreeMap<String, String>| {
-            files["pyproject.toml"]
-                .rsplit(':')
-                .next()
-                .unwrap_or_default()
-                .to_owned()
+        let write = |text| {
+            std::fs::write(&name, text).unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&name)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                .unwrap();
+            let meta = std::fs::metadata(&name).unwrap();
+            (meta.modified().unwrap(), meta.len())
         };
-        assert_eq!(size(&before), size(&after));
+        let old_meta = write("[project]\nname = \"aa\"\n");
+        let before = fingerprint(root);
+        let new_meta = write("[project]\nname = \"bb\"\n");
+        let after = fingerprint(root);
+        assert_eq!(old_meta, new_meta);
         assert_ne!(before, after);
     }
 
