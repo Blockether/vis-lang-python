@@ -11,16 +11,20 @@ Review the file permissions and reload extensions. Use Python 3.12 or newer.
 Install Ruff, pytest and coverage in the project environment for the tools you use.
 
 ```python
-print(await py.lint_code(paths=["src"]))
-print(await py.run_tests(paths=["tests"], coverage=True))
-print(await py.repl_start())
-print(await py.repl_eval("answer = 6 * 7"))
-print(await py.repl_eval("answer"))
+print((await py.check(paths=["src"]))["text"])
+print((await py.run_tests(paths=["tests"], coverage=True))["text"])
+await py.repl_eval("answer = 6 * 7")
+print((await py.repl_eval("answer"))["text"])
 await py.repl_stop()
 ```
 
-`py.format_code` formats code with Ruff. `py.repl_status` checks for a live
-interpreter. Each project keeps its own globals between calls. Edit hooks
+`py.format_code` formats with Ruff. `py.check` runs Ruff and one installed
+project type checker. Results keep their fields and provide a printable `text` summary.
+
+The first Vis block that uses a Python work tool warms the REPL in a recognized
+Python project. Elsewhere, call `py.repl_start()` first. `(await py.repl_status())["state"]`
+reports `warming`, `ready`, `busy` or `stopped`.
+Each project keeps its own globals between calls. Edit hooks
 check changed files, apply structural repairs only after a successful parse,
 and report remaining syntax errors.
 

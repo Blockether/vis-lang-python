@@ -40,9 +40,32 @@ def probe(client, project):
     send(method="notifications/initialized")
     assert any(t["name"] == "py3" for t in call("tools/list")["tools"])
     fixtures = Path(__file__).parent / "fixtures" / "parity.json"
+    run("assert (await py.repl_status())['state'] == 'stopped'")
+    run("assert (await py.repl_eval('1 + 1'))['value'] == '2'")
     for case in json.loads(fixtures.read_text(encoding="utf-8")):
         run(f"""actual = await py.{case["tool"]}(**{case["options"]!r})
-assert actual == {case["result"]!r}, actual""")
+expected = {case["result"]!r}
+assert all(actual[key] == value for key, value in expected.items()), actual
+assert isinstance(actual["text"], str) and actual["text"], actual
+print(actual["text"])""")
+    run(r'''from pathlib import Path
+check_file = Path('check file.py')
+source = 'import os\nvalue: int = "wrong"\n'
+check_file.write_text(source)
+r = await py.check(paths=str(check_file))
+assert any(d['rule'] == 'F401' for d in r['diagnostics']), r
+assert 'type check skipped' in r['chosen_by'] and 'type check skipped' in r['text'], r
+if __import__('os').name != 'nt':
+    checker = Path('.venv/bin/mypy')
+    checker.write_text('#!/bin/sh\nprintf \'%s\\n\' \'{"file":"check file.py","line":2,"column":13,"severity":"error","message":"wrong type","code":"assignment"}\'\nexit 1\n')
+    checker.chmod(0o755)
+    r = await py.check(paths=str(check_file))
+    assert r['chosen_by'] == 'ruff + mypy' and r['errors'] == 1 and r['warnings'] >= 1, r
+    assert any(d['rule'] == 'assignment' for d in r['diagnostics']), r
+    checker.unlink()
+assert check_file.read_text() == source
+check_file.unlink()
+print(r['text'])''')
     run("""from pathlib import Path
 sample = Path('test_sample.py')
 sample.write_text('def test_sample(): assert 1 == 2')
@@ -68,7 +91,7 @@ edited.write_text('x = *')""")
     run("edited.unlink()")
     assert not report.exists(), "report survived removal of the broken file"
     run(f"""s = await py.repl_start()
-assert s['is_running'] and s['directory'].endswith({project.name!r}), s
+assert s['is_running'] and s['state'] == 'ready' and s['directory'].endswith({project.name!r}), s
 await py.repl_eval('kept = 40')
 print(s['directory'])""")
     run("""import statistics, time
@@ -96,7 +119,11 @@ print('repair and parse refusal')""")
     run("""r = await py.repl_eval('while True: pass', timeout_ms=300)
 assert 'timed out' in r['error'], r
 assert (await py.repl_eval('kept'))['value'] == '40'
-assert not (await py.repl_stop())['is_running']
+s = await py.repl_stop()
+assert not s['is_running'] and s['state'] == 'stopped'
+assert (await py.repl_status())['state'] == 'stopped'
+await py.check(source='value = 1')
+assert (await py.repl_status())['state'] == 'stopped'
 try:
     await py.repl_start(upgrade=True)
 except Exception as exc:
@@ -109,6 +136,7 @@ print('interrupted, kept state, stopped')""")
 if __name__ == "__main__":
     db = Path(os.environ["VIS_HOME"]).resolve() / "probe.db"
     with tempfile.TemporaryDirectory(prefix="python worker ") as directory:
+        (Path(directory) / "pyproject.toml").touch()
         name = "ruff.exe" if os.name == "nt" else "ruff"
         dest = Path(directory) / ".venv" / ("Scripts" if os.name == "nt" else "bin")
         env = Path(directory) / ".venv"

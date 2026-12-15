@@ -186,8 +186,7 @@ fn minor_of_path(name: &str) -> Option<u32> {
 /// # Errors
 /// No supported interpreter exists, or the host refused a probe.
 pub async fn command(cx: &CallContext, root: &Path) -> Result<Vec<String>, vis_extension::Error> {
-    let can_sync = crate::policy::can_sync(cx).await?;
-    command_with(cx, root, can_sync).await
+    command_with(cx, root, false).await
 }
 
 /// The argv prefix, choosing a launcher only when `can_sync` allows an installer.

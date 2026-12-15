@@ -8,7 +8,7 @@ use vis_extension::Extension;
 use vis_lang_python::{
     hooks, prompt,
     tools::{
-        FormatTool, LintTool, ReplEvalTool, ReplStartTool, ReplStatusTool, ReplStopTool,
+        CheckTool, FormatTool, ReplEvalTool, ReplStartTool, ReplStatusTool, ReplStopTool,
         RunTestsTool,
     },
 };
@@ -56,16 +56,15 @@ fn extension() -> Extension {
         .prompt(prompt::PROMPT)
         .prompt_callback(|cx, facts| Box::pin(prompt::report(cx, facts)))
         .tool(FormatTool)
-        .tool(LintTool)
+        .tool(CheckTool)
         .tool(RunTestsTool)
         .tool(ReplStartTool)
         .tool(ReplStatusTool)
         .tool(ReplStopTool)
         .tool(ReplEvalTool)
-        // A hook reads no arguments: its answer is the stored report, not a decision.
-        .hook("before_block", |cx, _payload| {
+        .hook("before_block", |cx, payload| {
             Box::pin(async move {
-                hooks::before_block(cx).await?;
+                hooks::before_block(cx, &payload).await?;
                 Ok(json!(null))
             })
         })

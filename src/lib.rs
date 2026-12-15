@@ -18,3 +18,4 @@ pub mod scanner;
 pub mod shell;
 pub mod syntax;
 pub mod tools;
+mod typecheck;

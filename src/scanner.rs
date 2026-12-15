@@ -138,6 +138,7 @@ pub struct Scanner {
     stack: Vec<usize>,
     frames: Vec<Frame>,
     stmt_indent: usize,
+    python_tool: bool,
 }
 
 impl fmt::Debug for Scanner {
@@ -176,6 +177,7 @@ impl Scanner {
             stack: Vec::new(),
             frames: Vec::new(),
             stmt_indent: 0,
+            python_tool: false,
         }
     }
 
@@ -218,6 +220,10 @@ impl Scanner {
             self.add(Kind::Unclosed, pos, None, Vec::new());
         }
         self
+    }
+
+    pub(crate) fn uses_python_tools(source: &str) -> bool {
+        source.contains("py") && Self::new(source).scan().python_tool
     }
 
     /// The problems in the order the scan found them.
@@ -424,6 +430,22 @@ impl Scanner {
                 j += 1;
             }
             let word: String = self.s[i..j].iter().collect();
+            if word == "py" && self.s[..i].iter().rev().find(|c| !c.is_whitespace()) != Some(&'.') {
+                let mut next = self.s[j..]
+                    .iter()
+                    .copied()
+                    .skip_while(|c| c.is_whitespace());
+                if next.next() == Some('.') {
+                    let method: String = next
+                        .skip_while(|c| c.is_whitespace())
+                        .take_while(|c| ident_part(*c))
+                        .collect();
+                    self.python_tool |= matches!(
+                        method.as_str(),
+                        "format_code" | "check" | "run_tests" | "repl_eval"
+                    );
+                }
+            }
             if char == 'n'
                 && self.frames.is_empty()
                 && self.stack.is_empty()

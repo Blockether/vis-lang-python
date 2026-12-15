@@ -1,6 +1,6 @@
 {
   "$defs": {
-    "sdk_1_0": {
+    "sdk_0_0": {
       "properties": {
         "column": {
           "format": "uint32",
@@ -29,12 +29,12 @@
       ],
       "type": "object"
     },
-    "sdk_1_1": {
+    "sdk_0_1": {
       "description": "One located finding from a linter, compiler or formatter.",
       "properties": {
         "also": {
           "items": {
-            "$ref": "#/$defs/sdk_1_0"
+            "$ref": "#/$defs/sdk_0_0"
           },
           "type": "array"
         },
@@ -53,7 +53,7 @@
           ]
         },
         "level": {
-          "$ref": "#/$defs/sdk_1_2"
+          "$ref": "#/$defs/sdk_0_2"
         },
         "line": {
           "description": "1-based line, or 0 when the tool located nothing.",
@@ -85,7 +85,7 @@
       ],
       "type": "object"
     },
-    "sdk_1_2": {
+    "sdk_0_2": {
       "description": "How bad a finding is.",
       "enum": [
         "error",
@@ -313,6 +313,119 @@
       "methods": [
         {
           "activity": {
+            "label": "Check Python code",
+            "presenter": "lint"
+          },
+          "doc": "Check Python with Ruff and an installed project type checker.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Source is never written or type-checked; use paths to check types or apply fixes.",
+          "id": "check",
+          "parameters": [
+            {
+              "default": "",
+              "doc": "Project directory; inferred from paths when empty.",
+              "name": "cwd",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "aliases": [
+                "fix",
+                "fixed"
+              ],
+              "default": false,
+              "doc": "Apply ruff's safe fixes first.",
+              "name": "is_fixed",
+              "required": false,
+              "type": "boolean"
+            },
+            {
+              "aliases": [
+                "path",
+                "file",
+                "files"
+              ],
+              "default": [],
+              "doc": "Files or directories to lint.",
+              "name": "paths",
+              "required": false,
+              "type": [
+                "array",
+                "string"
+              ]
+            },
+            {
+              "aliases": [
+                "code"
+              ],
+              "default": "",
+              "doc": "Lint this text instead of files.",
+              "name": "source",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "result": {
+            "description": "What a linter found.",
+            "properties": {
+              "chosen_by": {
+                "default": "",
+                "type": "string"
+              },
+              "command": {
+                "default": [],
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "diagnostics": {
+                "description": "The findings, in file order.",
+                "items": {
+                  "$ref": "#/$defs/sdk_0_1"
+                },
+                "type": "array"
+              },
+              "errors": {
+                "description": "Findings at error level.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "files": {
+                "description": "Number of files the linter read.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "is_clean": {
+                "description": "Whether the linter reported nothing at all.",
+                "type": "boolean"
+              },
+              "language": {
+                "type": "string"
+              },
+              "warnings": {
+                "description": "Findings at warning level.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "language",
+              "files",
+              "errors",
+              "warnings",
+              "diagnostics",
+              "is_clean",
+              "command",
+              "chosen_by"
+            ],
+            "type": "object"
+          },
+          "tag": "verification"
+        },
+        {
+          "activity": {
             "label": "Format Python code",
             "presenter": "format",
             "show_start": false
@@ -436,119 +549,6 @@
             "type": "object"
           },
           "tag": "mutation"
-        },
-        {
-          "activity": {
-            "label": "Lint Python code",
-            "presenter": "lint"
-          },
-          "doc": "Lint Python with ruff and report every finding it located.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Nothing is written then, so is_fixed needs paths.",
-          "id": "lint_code",
-          "parameters": [
-            {
-              "default": "",
-              "doc": "Project directory; inferred from paths when empty.",
-              "name": "cwd",
-              "required": false,
-              "type": "string"
-            },
-            {
-              "aliases": [
-                "fix",
-                "fixed"
-              ],
-              "default": false,
-              "doc": "Apply ruff's safe fixes first.",
-              "name": "is_fixed",
-              "required": false,
-              "type": "boolean"
-            },
-            {
-              "aliases": [
-                "path",
-                "file",
-                "files"
-              ],
-              "default": [],
-              "doc": "Files or directories to lint.",
-              "name": "paths",
-              "required": false,
-              "type": [
-                "array",
-                "string"
-              ]
-            },
-            {
-              "aliases": [
-                "code"
-              ],
-              "default": "",
-              "doc": "Lint this text instead of files.",
-              "name": "source",
-              "required": false,
-              "type": "string"
-            }
-          ],
-          "result": {
-            "description": "What a linter found.",
-            "properties": {
-              "chosen_by": {
-                "default": "",
-                "type": "string"
-              },
-              "command": {
-                "default": [],
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              "diagnostics": {
-                "description": "The findings, in file order.",
-                "items": {
-                  "$ref": "#/$defs/sdk_1_1"
-                },
-                "type": "array"
-              },
-              "errors": {
-                "description": "Findings at error level.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "files": {
-                "description": "Number of files the linter read.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              },
-              "is_clean": {
-                "description": "Whether the linter reported nothing at all.",
-                "type": "boolean"
-              },
-              "language": {
-                "type": "string"
-              },
-              "warnings": {
-                "description": "Findings at warning level.",
-                "format": "uint32",
-                "minimum": 0,
-                "type": "integer"
-              }
-            },
-            "required": [
-              "language",
-              "files",
-              "errors",
-              "warnings",
-              "diagnostics",
-              "is_clean",
-              "command",
-              "chosen_by"
-            ],
-            "type": "object"
-          },
-          "tag": "verification"
         },
         {
           "activity": {
@@ -697,6 +697,10 @@
               },
               "language": {
                 "type": "string"
+              },
+              "state": {
+                "description": "One of warming, ready, busy or stopped.",
+                "type": "string"
               }
             },
             "required": [
@@ -704,6 +708,7 @@
               "id",
               "directory",
               "command",
+              "state",
               "is_running",
               "detail"
             ],
@@ -756,6 +761,10 @@
               },
               "language": {
                 "type": "string"
+              },
+              "state": {
+                "description": "One of warming, ready, busy or stopped.",
+                "type": "string"
               }
             },
             "required": [
@@ -763,6 +772,7 @@
               "id",
               "directory",
               "command",
+              "state",
               "is_running",
               "detail"
             ],
@@ -815,6 +825,10 @@
               },
               "language": {
                 "type": "string"
+              },
+              "state": {
+                "description": "One of warming, ready, busy or stopped.",
+                "type": "string"
               }
             },
             "required": [
@@ -822,6 +836,7 @@
               "id",
               "directory",
               "command",
+              "state",
               "is_running",
               "detail"
             ],
@@ -1032,5 +1047,5 @@
   ],
   "skills": [],
   "tools": [],
-  "version": "2.2.1"
+  "version": "3.0.0"
 }

@@ -207,6 +207,7 @@ def _main():
         ).start()
     inbox = queue.SimpleQueue()
     threading.Thread(target=_read_requests, args=(inbox,), daemon=True).start()
+    _answer({"ready": True})
     while (line := inbox.get()) is not None:
         _mark(True)
         try:

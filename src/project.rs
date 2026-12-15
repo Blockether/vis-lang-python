@@ -14,6 +14,18 @@ pub const MARKERS: [&str; 6] = [
     ".git",
 ];
 
+/// The nearest recognized Python project, never a generic Git checkout.
+pub(crate) fn recognized(start: &Path) -> Option<PathBuf> {
+    start
+        .ancestors()
+        .find(|dir| {
+            crate::environment::DEPENDENCY_FILES
+                .iter()
+                .any(|marker| dir.join(marker).is_file())
+        })
+        .map(Path::to_owned)
+}
+
 /// Extensions that hold Python source.
 pub const PYTHON_SUFFIXES: [&str; 2] = [".py", ".pyi"];
 
@@ -97,6 +109,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(std::fs::canonicalize(&dir).unwrap())
+    }
+
+    #[test]
+    fn warmup_requires_a_python_project_marker() {
+        let dir = scratch("recognized");
+        std::fs::create_dir(dir.0.join(".git")).unwrap();
+        let nested = dir.0.join("src");
+        std::fs::create_dir(&nested).unwrap();
+        assert_eq!(recognized(&nested), None);
+        std::fs::write(dir.0.join("pyproject.toml"), "").unwrap();
+        assert_eq!(recognized(&nested), Some(dir.0.clone()));
     }
 
     #[test]

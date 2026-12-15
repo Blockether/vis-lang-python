@@ -1,8 +1,7 @@
 //! Formatting and lint through ruff.
 //!
 //! The project's own ruff wins: a checkout that pins a ruff version formats the
-//! same way here as in its CI. Without one, the ruff this worker runs through uv
-//! is used, so the tools still work in a bare directory.
+//! same way here as in its CI. A bare directory uses Ruff from PATH.
 
 use std::{
     path::{Path, PathBuf},
@@ -20,8 +19,6 @@ use crate::{
 
 /// What to say when no ruff exists anywhere the worker can see.
 pub const INSTALL_HINT: &str = "install it with `pip install ruff`, or add it to the project.";
-/// The Ruff version uv can fetch when sync is enabled.
-pub const UV_RUFF: &str = "ruff>=0.14";
 /// Ruff names a syntax error this way instead of giving it a rule code.
 const SYNTAX_ERROR: &str = "invalid-syntax";
 /// Ruff calls text read on stdin `-`; findings for it are reported under this name.
@@ -29,7 +26,6 @@ const STDIN_NAME: &str = "<stdin>";
 /// Ruff reports no severity. These families are defects rather than style:
 /// E9 is a syntax error, F6/F7/F8 are broken or undefined code.
 const ERROR_PREFIXES: [&str; 4] = ["E9", "F6", "F7", "F8"];
-const FIND_RUFF: &str = "from ruff.__main__ import find_ruff_bin; print(find_ruff_bin())";
 /// How long one ruff run may take.
 pub const RUFF_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -194,45 +190,9 @@ pub async fn path(cx: &CallContext, root: &Path) -> Result<String, Error> {
     if let Some(found) = shell::which(cx, "ruff").await? {
         return Ok(found);
     }
-    if crate::policy::can_sync(cx).await?
-        && let Some(found) = uv_ruff(cx, root).await
-    {
-        return Ok(found);
-    }
     Err(errors::missing(format!(
         "ruff is not installed. {INSTALL_HINT}"
     )))
-}
-
-/// The ruff binary in uv's cache, or `None` without uv.
-async fn uv_ruff(cx: &CallContext, root: &Path) -> Option<String> {
-    let uv = shell::which(cx, "uv").await.ok().flatten()?;
-    let done = vis_lang::run(
-        cx,
-        [
-            uv,
-            "run".into(),
-            "--no-project".into(),
-            "--quiet".into(),
-            "--with".into(),
-            UV_RUFF.into(),
-            "python".into(),
-            "-I".into(),
-            "-c".into(),
-            FIND_RUFF.into(),
-        ],
-    )
-    .cwd(root)
-    .timeout(RUFF_TIMEOUT)
-    .await
-    .ok()?;
-    let found = done
-        .out
-        .lines()
-        .rev()
-        .map(str::trim)
-        .find(|line| !line.is_empty())?;
-    Path::new(found).is_absolute().then(|| found.to_owned())
 }
 
 /// `source` as ruff would format it.
@@ -247,6 +207,7 @@ pub async fn format_source(
 ) -> Result<FormatResult, Error> {
     let ruff = path(cx, root).await?;
     let done = vis_lang::run(cx, format_stdin_argv(&ruff, name))
+        .env("RAYON_NUM_THREADS", "2")
         .cwd(root)
         .stdin(source)
         .timeout(RUFF_TIMEOUT)
@@ -286,6 +247,7 @@ pub async fn format_files(
         .collect();
     let ruff = path(cx, root).await?;
     let done = vis_lang::run(cx, format_check_argv(&ruff, &names))
+        .env("RAYON_NUM_THREADS", "2")
         .cwd(root)
         .timeout(RUFF_TIMEOUT)
         .await?;
@@ -318,6 +280,7 @@ pub async fn format_files(
     let wrote = is_written && !changed.is_empty();
     if wrote {
         let done = vis_lang::run(cx, format_write_argv(&ruff, &changed))
+            .env("RAYON_NUM_THREADS", "2")
             .cwd(root)
             .timeout(RUFF_TIMEOUT)
             .await?;
@@ -363,11 +326,13 @@ pub async fn check_files(
         ];
         argv.extend(names.iter().cloned());
         vis_lang::run(cx, argv)
+            .env("RAYON_NUM_THREADS", "2")
             .cwd(root)
             .timeout(RUFF_TIMEOUT)
             .await?;
     }
     let done = vis_lang::run(cx, check_argv(&ruff, &names))
+        .env("RAYON_NUM_THREADS", "2")
         .cwd(root)
         .timeout(RUFF_TIMEOUT)
         .await?;
@@ -392,6 +357,7 @@ pub async fn check_source(
 ) -> Result<LintResult, Error> {
     let ruff = path(cx, root).await?;
     let done = vis_lang::run(cx, check_stdin_argv(&ruff, name))
+        .env("RAYON_NUM_THREADS", "2")
         .cwd(root)
         .stdin(source)
         .timeout(RUFF_TIMEOUT)

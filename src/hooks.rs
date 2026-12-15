@@ -33,12 +33,26 @@ async fn workspace(cx: &CallContext) -> Result<PathBuf, Error> {
 ///
 /// # Errors
 /// The host refused the state, or a directory cannot be read.
-pub async fn before_block(cx: &CallContext) -> Result<(), Error> {
+pub async fn before_block(cx: &CallContext, payload: &Value) -> Result<(), Error> {
     let root = workspace(cx).await?;
+    if is_relevant(payload)
+        && let Some(project) = crate::project::recognized(&root)
+    {
+        // A missing interpreter does not prevent the block from running.
+        let _ = crate::repl::warm(cx, &project).await;
+    }
     let rows = syntax::stamps(&root)
         .map_err(|error| errors::failed(format!("the workspace cannot be read: {error}")))?;
     cx.state_set(STAMPS, syntax::stamps_value(&rows)).await?;
     Ok(())
+}
+
+fn is_relevant(payload: &Value) -> bool {
+    payload
+        .get("args")
+        .and_then(|args| args.get(0))
+        .and_then(Value::as_str)
+        .is_some_and(crate::scanner::Scanner::uses_python_tools)
 }
 
 /// Check the files that changed since `before_block`, and repair what it can.
@@ -210,6 +224,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         Scratch(dir)
+    }
+
+    #[test]
+    fn warmup_requires_a_python_tool_in_code() {
+        for (code, expected) in [
+            ("print(1)", false),
+            ("# await py.check()", false),
+            ("print('py.repl_eval()')", false),
+            ("await other.py.check()", false),
+            ("await py.repl_stop()", false),
+            ("await py.repl_status()", false),
+            ("await py.check()", true),
+            ("await py . repl_eval('x')", true),
+        ] {
+            assert_eq!(
+                is_relevant(&serde_json::json!({"args": [code]})),
+                expected,
+                "{code}"
+            );
+        }
     }
 
     #[test]

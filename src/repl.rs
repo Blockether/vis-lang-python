@@ -11,13 +11,16 @@
 
 use std::{
     cell::RefCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
-use vis_extension::{CallContext, Error, services::ShellHandle};
+use vis_extension::{
+    CallContext, Error,
+    services::{ShellHandle, ShellTask},
+};
 use vis_lang::{ReplResult, ReplSession};
 
 use crate::{errors, interpreter};
@@ -62,10 +65,69 @@ struct Session {
     sync: Option<crate::environment::Sync>,
     /// True while code that ignored an interrupt can still hold the driver.
     stuck: bool,
+    quiet: Duration,
 }
 
 thread_local! {
     static SESSIONS: RefCell<BTreeMap<String, Session>> = const { RefCell::new(BTreeMap::new()) };
+    static ACTIVE: RefCell<BTreeMap<String, &'static str>> = const { RefCell::new(BTreeMap::new()) };
+    static WARMED: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
+}
+
+/// Keep a directory reserved while a call has its interpreter checked out.
+struct Lease {
+    id: String,
+    session: Option<Session>,
+}
+
+impl Lease {
+    fn take(dir: &Path, state: &'static str) -> Result<Self, &'static str> {
+        let id = id_of(dir);
+        ACTIVE.with(|active| {
+            use std::collections::btree_map::Entry;
+            match active.borrow_mut().entry(id.clone()) {
+                Entry::Occupied(entry) => Err(*entry.get()),
+                Entry::Vacant(entry) => {
+                    entry.insert(state);
+                    Ok(())
+                }
+            }
+        })?;
+        let session = SESSIONS.with(|sessions| sessions.borrow_mut().remove(&id));
+        Ok(Self { id, session })
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            SESSIONS.with(|sessions| sessions.borrow_mut().insert(self.id.clone(), session));
+        }
+        ACTIVE.with(|active| active.borrow_mut().remove(&self.id));
+    }
+}
+
+/// Restore the detached handle even if Vis cancels the caller while it awaits.
+struct Attached<'s, 'c> {
+    slot: &'s mut Option<ShellHandle>,
+    task: Option<ShellTask<'c>>,
+}
+
+impl Drop for Attached<'_, '_> {
+    fn drop(&mut self) {
+        *self.slot = self.task.take().map(ShellTask::detach);
+    }
+}
+
+fn attach<'s, 'c>(
+    slot: &'s mut Option<ShellHandle>,
+    cx: &'c CallContext,
+) -> Result<Attached<'s, 'c>, Error> {
+    let task = slot.take().ok_or_else(gone)?.attach(cx);
+    Ok(Attached {
+        slot,
+        task: Some(task),
+    })
 }
 
 /// Resolve relative directories against the session, not the worker scratch.
@@ -74,6 +136,10 @@ async fn directory(cx: &CallContext, cwd: &str) -> Result<PathBuf, Error> {
         .session_root()
         .await?
         .ok_or_else(|| errors::failed("the session has no working directory"))?;
+    let root = root.canonicalize()?;
+    if cwd.trim().is_empty() {
+        return Ok(crate::project::recognized(&root).unwrap_or(root));
+    }
     Ok(crate::project::absolute(cwd.trim(), &root).canonicalize()?)
 }
 
@@ -181,24 +247,21 @@ impl Session {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let Some(handle) = self.handle.take() else {
-            return Err(gone());
-        };
-        let mut task = handle.attach(cx);
+        let mut attached = attach(&mut self.handle, cx)?;
+        let task = attached.task.as_mut().unwrap();
         let line = serde_json::to_string(&request).unwrap_or_default();
         if let Err(error) = task.send(format!("{line}\n"), false).await {
-            self.handle = Some(task.detach());
+            // Refresh the cached state when stdin has closed since the last call.
+            let _ = task.wait(Some(Duration::from_millis(5))).await;
             return Err(error);
         }
         let started = Instant::now();
         loop {
             if let Some(reply) = answer(&self.answer, &wanted) {
-                self.handle = Some(task.detach());
                 return Ok(Some(reply));
             }
             let elapsed = started.elapsed();
             if elapsed >= limit {
-                self.handle = Some(task.detach());
                 return Ok(None);
             }
             let delay = if elapsed < Duration::from_millis(25) {
@@ -207,13 +270,9 @@ impl Session {
                 POLL
             };
             let step = (limit - elapsed).min(delay);
-            if let Err(error) = task.wait(Some(step)).await {
-                self.handle = Some(task.detach());
-                return Err(error);
-            }
+            task.wait(Some(step)).await?;
             if !task.is_running() {
                 let text = task.logs().await.unwrap_or_default();
-                self.handle = Some(task.detach());
                 return Err(closed(&text));
             }
         }
@@ -221,13 +280,16 @@ impl Session {
 
     /// Ask the driver to raise `KeyboardInterrupt` in its running eval.
     async fn interrupt(&mut self, cx: &CallContext) -> bool {
-        let Some(handle) = self.handle.take() else {
+        let Ok(attached) = attach(&mut self.handle, cx) else {
             return false;
         };
-        let task = handle.attach(cx);
-        let sent = task.send("!\n", false).await.is_ok();
-        self.handle = Some(task.detach());
-        sent
+        attached
+            .task
+            .as_ref()
+            .unwrap()
+            .send("!\n", false)
+            .await
+            .is_ok()
     }
 }
 
@@ -248,37 +310,45 @@ fn gone() -> Error {
     errors::failed("The Python REPL is not running; start it with py.repl_start().")
 }
 
-/// The session of `dir` when it still runs.
-fn live(cx: &CallContext, dir: &Path) -> bool {
-    let id = id_of(dir);
-    let mut found = SESSIONS.with(|sessions| sessions.borrow_mut().remove(&id));
-    let Some(session) = found.as_mut() else {
-        return false;
-    };
-    let is_alive = session.is_alive(cx);
-    if is_alive {
-        SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, found.take().unwrap()));
-    }
-    is_alive
-}
-
-/// A `repl` answer as a session, its detail in plain words.
-fn session_of(session: &Session, is_running: bool, happened: &str) -> ReplSession {
-    let mut detail = vec![happened.to_owned()];
-    if session.stuck {
-        detail.push("busy".into());
-    }
-    if let Some(sync) = &session.sync {
-        detail.push(crate::environment::describe(sync, is_running));
+fn session_of(dir: &Path, session: Option<&Session>, state: &str, detail: &str) -> ReplSession {
+    let is_running = state != "stopped";
+    let mut detail = detail.to_owned();
+    if let Some(sync) = session.and_then(|session| session.sync.as_ref()) {
+        detail.push_str(" · ");
+        detail.push_str(&crate::environment::describe(sync, is_running));
     }
     ReplSession {
         language: "python".into(),
-        id: id_of(&session.cwd),
-        directory: abbreviate_home(&session.cwd),
-        command: session.cmd.clone(),
+        id: id_of(dir),
+        directory: abbreviate_home(dir),
+        command: session.map_or_else(Vec::new, |session| session.cmd.clone()),
         is_running,
-        detail: detail.join(" · "),
+        state: state.into(),
+        detail,
     }
+}
+
+/// Start once on the first relevant block. This path never runs an installer.
+pub(crate) async fn warm(cx: &CallContext, dir: &Path) -> Result<(), Error> {
+    let dir = dir.canonicalize()?;
+    if !WARMED.with(|seen| seen.borrow_mut().insert(id_of(&dir))) {
+        return Ok(());
+    }
+    let Ok(mut lease) = Lease::take(&dir, "warming") else {
+        return Ok(());
+    };
+    if lease.session.is_none() {
+        lease.session = Some(launch(cx, &dir, false, None).await?);
+    }
+    Ok(())
+}
+
+fn live_upgrade() -> Error {
+    Error::fault(
+        "repl-live",
+        "this directory has a live REPL. Its globals are the work, so it is never replaced. Call py.repl_stop, then py.repl_start with upgrade.",
+        None,
+    )
 }
 
 /// Start a persistent interpreter for `dir`, or keep the live one.
@@ -287,15 +357,24 @@ fn session_of(session: &Session, is_running: bool, happened: &str) -> ReplSessio
 /// The interpreter is missing, or it failed to come up.
 pub async fn start(cx: &CallContext, cwd: &str, upgrade: bool) -> Result<ReplSession, Error> {
     let dir = directory(cx, cwd).await?;
-    if live(cx, &dir) {
-        if upgrade {
-            return Err(Error::fault(
-                "repl-live",
-                "this directory has a live REPL. Its globals are the work, so it is never replaced. Call py.repl_stop, then py.repl_start with upgrade.",
-                None,
-            ));
+    let mut lease = match Lease::take(&dir, "warming") {
+        Ok(lease) => lease,
+        Err(_) if upgrade => return Err(live_upgrade()),
+        Err(state) => return Ok(session_of(&dir, None, state, state)),
+    };
+    if let Some(session) = lease.session.as_mut() {
+        let current = probe(cx, session).await?;
+        if current.is_running {
+            if upgrade {
+                return Err(live_upgrade());
+            }
+            if !session.answer.is_file() {
+                await_startup(cx, session).await?;
+                return Ok(session_of(&dir, Some(session), "ready", "running"));
+            }
+            return Ok(current);
         }
-        return status(cx, cwd).await;
+        lease.session = None;
     }
     let can_sync = crate::policy::can_sync(cx).await?;
     if upgrade && !can_sync {
@@ -306,8 +385,21 @@ pub async fn start(cx: &CallContext, cwd: &str, upgrade: bool) -> Result<ReplSes
         ));
     }
     let sync = crate::environment::sync(cx, &dir, can_sync, upgrade).await?;
-    let place = rendezvous(cx, &dir).await?;
-    let cmd = interpreter::command_with(cx, &dir, can_sync).await?;
+    lease.session = Some(launch(cx, &dir, can_sync, Some(sync)).await?);
+    WARMED.with(|seen| seen.borrow_mut().insert(lease.id.clone()));
+    let session = lease.session.as_mut().unwrap();
+    await_startup(cx, session).await?;
+    Ok(session_of(&dir, Some(session), "ready", "running"))
+}
+
+async fn launch(
+    cx: &CallContext,
+    dir: &Path,
+    can_sync: bool,
+    sync: Option<crate::environment::Sync>,
+) -> Result<Session, Error> {
+    let place = rendezvous(cx, dir).await?;
+    let cmd = interpreter::command_with(cx, dir, can_sync).await?;
     let quiet = if LAUNCHERS.contains(
         &Path::new(&cmd[0])
             .file_name()
@@ -334,21 +426,17 @@ pub async fn start(cx: &CallContext, cwd: &str, upgrade: bool) -> Result<ReplSes
         .stdin_open(true)
         .wait(Some(Duration::ZERO))
         .await?;
-    let mut session = Session {
+    Ok(Session {
         answer: place.join("answer.json"),
         handle: Some(started.detach()),
-        cwd: dir.clone(),
+        cwd: dir.to_owned(),
         cmd: displayed(&cmd),
         prefix: format!("{:x}", std::process::id()),
         ids: 0,
-        sync: Some(sync),
+        sync,
         stuck: false,
-    };
-    await_startup(cx, &mut session, quiet).await?;
-    let id = id_of(&dir);
-    let answer = session_of(&session, true, "running");
-    SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
-    Ok(answer)
+        quiet,
+    })
 }
 
 /// The command as the transcript shows it: the loader is elided.
@@ -367,11 +455,8 @@ fn idle_limit() -> u64 {
 }
 
 /// Wait for the child's answer to its startup ping.
-async fn await_startup(
-    cx: &CallContext,
-    session: &mut Session,
-    quiet: Duration,
-) -> Result<(), Error> {
+async fn await_startup(cx: &CallContext, session: &mut Session) -> Result<(), Error> {
+    let quiet = session.quiet;
     let deadline = Instant::now() + STARTUP_LIMIT;
     loop {
         let wanted = session.next_id();
@@ -405,63 +490,68 @@ async fn await_startup(
 /// The host refused a step.
 pub async fn status(cx: &CallContext, cwd: &str) -> Result<ReplSession, Error> {
     let dir = directory(cx, cwd).await?;
-    let id = id_of(&dir);
-    let found = SESSIONS.with(|sessions| sessions.borrow_mut().remove(&id));
-    let Some(mut session) = found else {
-        return Ok(ReplSession {
-            language: "python".into(),
-            id,
-            directory: abbreviate_home(&dir),
-            command: Vec::new(),
-            is_running: false,
-            detail: "not running".into(),
-        });
+    let mut lease = match Lease::take(&dir, "busy") {
+        Ok(lease) => lease,
+        Err(state) => return Ok(session_of(&dir, None, state, state)),
     };
-    let wanted = session.next_id();
-    let pong = session.talk(cx, ping(&wanted), STATUS_LIMIT).await;
-    let detail = match pong {
-        Ok(Some(_)) => {
-            session.stuck = false;
-            "running"
-        }
-        Ok(None) => {
-            session.stuck = true;
-            BUSY
-        }
-        Err(error) if session.is_alive(cx) => {
-            SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
-            return Err(error);
-        }
-        Err(_) => return Ok(session_of(&session, false, "not running")),
+    let Some(session) = lease.session.as_mut() else {
+        return Ok(session_of(&dir, None, "stopped", "not running"));
     };
-    let answer = session_of(&session, true, detail);
-    SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
-    Ok(answer)
+    probe(cx, session).await
+}
+
+async fn probe(cx: &CallContext, session: &mut Session) -> Result<ReplSession, Error> {
+    let (state, detail) = if !session.answer.is_file() {
+        let mut attached = attach(&mut session.handle, cx)?;
+        if attached
+            .task
+            .as_mut()
+            .unwrap()
+            .wait(Some(Duration::from_millis(5)))
+            .await?
+        {
+            ("stopped", "not running")
+        } else {
+            ("warming", "warming")
+        }
+    } else {
+        let wanted = session.next_id();
+        match session.talk(cx, ping(&wanted), STATUS_LIMIT).await {
+            Ok(Some(_)) => {
+                session.stuck = false;
+                ("ready", "running")
+            }
+            Ok(None) => {
+                session.stuck = true;
+                ("busy", BUSY)
+            }
+            Err(error) if session.is_alive(cx) => return Err(error),
+            Err(_) => ("stopped", "not running"),
+        }
+    };
+    Ok(session_of(&session.cwd, Some(session), state, detail))
 }
 
 /// Stop this directory's interpreter. Safe when none is running.
 ///
 /// # Errors
-/// The host refused the stop.
+/// A call already holds the interpreter, or the host refused the stop.
 pub async fn stop(cx: &CallContext, cwd: &str) -> Result<ReplSession, Error> {
     let dir = directory(cx, cwd).await?;
-    let id = id_of(&dir);
-    let found = SESSIONS.with(|sessions| sessions.borrow_mut().remove(&id));
-    let Some(session) = found else {
-        return Ok(ReplSession {
-            language: "python".into(),
-            id,
-            directory: abbreviate_home(&dir),
-            command: Vec::new(),
-            is_running: false,
-            detail: "not running".into(),
-        });
-    };
-    let answer = session_of(&session, false, "stopped");
-    if let Some(handle) = session.handle {
-        let mut task = handle.attach(cx);
-        task.cancel().await?;
+    let mut lease = Lease::take(&dir, "busy").map_err(|state| {
+        errors::failed(format!(
+            "The Python REPL is {state}; wait for the active call before stopping it."
+        ))
+    })?;
+    let answer = session_of(&dir, lease.session.as_ref(), "stopped", "stopped");
+    if let Some(session) = lease.session.as_mut() {
+        let mut attached = attach(&mut session.handle, cx)?;
+        let task = attached.task.as_mut().unwrap();
+        if task.is_running() {
+            task.cancel().await?;
+        }
     }
+    lease.session = None;
     Ok(answer)
 }
 
@@ -477,17 +567,25 @@ pub async fn eval(
     timeout_ms: u64,
 ) -> Result<ReplResult, Error> {
     let dir = directory(cx, cwd).await?;
-    let id = id_of(&dir);
-    let mut session = SESSIONS
-        .with(|sessions| sessions.borrow_mut().remove(&id))
-        .ok_or_else(gone)?;
+    let mut lease = Lease::take(&dir, "busy").map_err(|_| errors::failed(BUSY))?;
+    let session = lease.session.as_mut().ok_or_else(gone)?;
     if !session.is_alive(cx) {
         return Err(gone());
     }
     if session.stuck {
-        SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
-        return Err(errors::failed(BUSY));
+        match probe(cx, session).await?.state.as_str() {
+            "busy" => return Err(errors::failed(BUSY)),
+            "stopped" => return Err(gone()),
+            _ => {}
+        }
     }
+    if !session.answer.is_file() {
+        ACTIVE.with(|active| active.borrow_mut().insert(lease.id.clone(), "warming"));
+        await_startup(cx, session).await?;
+        ACTIVE.with(|active| active.borrow_mut().insert(lease.id.clone(), "busy"));
+    }
+    // If the caller is cancelled, the interpreter can still be evaluating.
+    session.stuck = true;
     let wanted = session.next_id();
     let request = json!({"code": code, "id": wanted.clone()});
     let began = Instant::now();
@@ -530,32 +628,30 @@ pub async fn eval(
             if pong.is_some() {
                 session.stuck = false;
                 let answer = result_of(
-                    &session,
+                    session,
                     &json!({"exc": format!("{said}. The code was interrupted with KeyboardInterrupt. The REPL answers again, and the changes the code made before it stopped stay.")}),
                     code,
                     began,
                 );
-                SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
                 return Ok(answer);
             }
             session.stuck = true;
             let answer = result_of(
-                &session,
+                session,
                 &json!({"exc": format!("{said}, and the code did not stop on KeyboardInterrupt. It can wait in a C call or catch the interrupt. The REPL is busy until the code ends. Call py.repl_stop() to end it, and lose its globals.")}),
                 code,
                 began,
             );
-            SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
             return Ok(answer);
         }
         Err(error) => return Err(error),
     };
-    let mut answer = result_of(&session, &answer, code, began);
+    let mut answer = result_of(session, &answer, code, began);
     if let Some(proposal) = accepted {
         answer.repairs = proposal.notes();
         answer.code = proposal.source;
     }
-    SESSIONS.with(|sessions| sessions.borrow_mut().insert(id, session));
+    session.stuck = false;
     Ok(answer)
 }
 
@@ -611,6 +707,29 @@ mod tests {
         assert_eq!(id_of(one), id_of(Path::new("/p/app")));
         assert_ne!(id_of(one), id_of(Path::new("/p/other")));
         assert!(id_of(one).starts_with("vis-lang-python-"));
+    }
+
+    #[test]
+    fn repl_states_match_liveness() {
+        for (state, alive) in [
+            ("warming", true),
+            ("ready", true),
+            ("busy", true),
+            ("stopped", false),
+        ] {
+            let row = session_of(Path::new("/project"), None, state, state);
+            assert_eq!(row.state, state);
+            assert_eq!(row.is_running, alive);
+        }
+    }
+
+    #[test]
+    fn an_active_lease_reserves_its_project() {
+        let root = Path::new("/project");
+        let lease = Lease::take(root, "warming").unwrap();
+        assert_eq!(Lease::take(root, "busy").err(), Some("warming"));
+        drop(lease);
+        assert!(Lease::take(root, "busy").is_ok());
     }
 
     #[test]

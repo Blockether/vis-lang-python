@@ -1,10 +1,10 @@
 [package]
 name = "vis-lang-python"
-version = "2.2.1"
+version = "3.0.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
-description = "Python tools for Vis: ruff formatting and lint, pytest runs and a managed project REPL."
+description = "Python tools for Vis: Ruff formatting and checks, pytest runs and a managed project REPL."
 publish = false
 
 [lib]
@@ -16,8 +16,8 @@ name = "vis-lang-python"
 path = "src/main.rs"
 
 [dependencies]
-vis-extension = { git = "https://github.com/Blockether/vis", rev = "d34698a6eae02eb9648c87a4773b9027f926e052" }
-vis-lang = { git = "https://github.com/Blockether/vis", rev = "d34698a6eae02eb9648c87a4773b9027f926e052", features = ["manifest"] }
+vis-extension = { git = "https://github.com/Blockether/vis", rev = "7fcc630fd7c3832affefd9dcaf0f5334437bf36a" }
+vis-lang = { git = "https://github.com/Blockether/vis", rev = "7fcc630fd7c3832affefd9dcaf0f5334437bf36a", features = ["manifest"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 quick-xml = "0.38"

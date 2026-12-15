@@ -20,7 +20,7 @@ use crate::{errors, project, pytest, repl, ruff};
 
 /// Method descriptions included in the manifest.
 const FORMAT_DOC: &str = "Format Python with Ruff from the project or PATH.\n\nWith source, the formatted text comes back and nothing is written. With paths, the result lists the files that differ, and is_written rewrites them.";
-const LINT_DOC: &str = "Lint Python with ruff and report every finding it located.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Nothing is written then, so is_fixed needs paths.";
+const CHECK_DOC: &str = "Check Python with Ruff and an installed project type checker.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Source is never written or type-checked; use paths to check types or apply fixes.";
 const TEST_DOC: &str = "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes `coverage.json`.";
 const START_DOC: &str = "Start a persistent interpreter for this directory, or keep the live one.\n\nIts globals live between calls. A live REPL is never replaced, because its globals are the work.\n\nWith sync_dependencies enabled, uv or Poetry installs dependencies when project files change. An upgrade installs the newest versions those files allow: a pinned version stays. A live REPL refuses upgrade; stop it first.";
 const STATUS_DOC: &str = "Whether this directory has a live interpreter, and what launched it.";
@@ -114,7 +114,7 @@ impl Tool for FormatTool {
             } else {
                 ruff::format_source(cx, &args.source, &root, "").await?
             };
-            vis_extension::encode_result(result)
+            vis_extension::encode_result(result).map(vis_lang::present)
         })
     }
 
@@ -129,7 +129,7 @@ impl Tool for FormatTool {
 }
 
 #[derive(Debug, Default, Deserialize, ExtensionArgs)]
-struct LintArgs {
+struct CheckArgs {
     /// Files or directories to lint.
     #[serde(default, alias = "path", alias = "file", alias = "files")]
     paths: OneOrMany,
@@ -144,12 +144,12 @@ struct LintArgs {
     is_fixed: bool,
 }
 
-/// Lint Python with ruff and report every finding it located.
-pub struct LintTool;
+/// Check Python with Ruff and an installed project type checker.
+pub struct CheckTool;
 
-impl Tool for LintTool {
+impl Tool for CheckTool {
     fn id(&self) -> &'static str {
-        "lint_code"
+        "check"
     }
 
     fn namespace(&self) -> Option<&'static str> {
@@ -158,30 +158,45 @@ impl Tool for LintTool {
 
     fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
-            let args: LintArgs = vis_extension::decode_args(given)?;
+            let args: CheckArgs = vis_extension::decode_args(given)?;
             let workspace = workspace(cx).await?;
             let paths = args.paths.0;
             let root = root_of(&workspace, &args.cwd, &paths);
             let result: LintResult = if args.source.is_empty() {
+                let paths = if paths.is_empty() {
+                    vec![".".to_owned()]
+                } else {
+                    paths
+                };
                 let files = python_files(&root, &paths)?;
-                ruff::check_files(cx, &files, &root, args.is_fixed).await?
+                let lint = ruff::check_files(cx, &files, &root, args.is_fixed).await?;
+                crate::typecheck::combine(cx, &root, &files, lint).await?
             } else {
                 if args.is_fixed {
                     return Err(errors::arguments(
                         "is_fixed rewrites files; pass paths to apply fixes",
                     ));
                 }
-                ruff::check_source(cx, &args.source, &root, "").await?
+                let mut lint = ruff::check_source(cx, &args.source, &root, "").await?;
+                lint.chosen_by = crate::typecheck::SOURCE_SKIPPED.into();
+                lint
             };
-            vis_extension::encode_result(result)
+            let checker = result.chosen_by.clone();
+            vis_extension::encode_result(result).map(|value| {
+                let mut value = vis_lang::present(value);
+                if let Some(text) = value["text"].as_str() {
+                    value["text"] = json!(format!("{checker}\n{text}"));
+                }
+                value
+            })
         })
     }
 
     fn declaration(&self) -> vis_extension::Result<Value> {
-        row::<LintArgs, LintResult>(
-            "lint_code",
-            LINT_DOC,
-            json!({"label": "Lint Python code", "presenter": "lint"}),
+        row::<CheckArgs, LintResult>(
+            "check",
+            CHECK_DOC,
+            json!({"label": "Check Python code", "presenter": "lint"}),
             "verification",
         )
     }
@@ -231,7 +246,7 @@ impl Tool for RunTestsTool {
                 max_failures: args.max_failures,
             };
             let result: TestResult = pytest::run(cx, &options, args.coverage).await?;
-            vis_extension::encode_result(result)
+            vis_extension::encode_result(result).map(vis_lang::present)
         })
     }
 
@@ -278,7 +293,7 @@ impl Tool for ReplStartTool {
         Box::pin(async move {
             let args: ReplStartArgs = vis_extension::decode_args(given)?;
             let result: ReplSession = repl::start(cx, &args.cwd, args.upgrade).await?;
-            vis_extension::encode_result(result)
+            vis_extension::encode_result(result).map(vis_lang::present)
         })
     }
 
@@ -308,7 +323,7 @@ impl Tool for ReplStatusTool {
         Box::pin(async move {
             let args: DirectoryArgs = vis_extension::decode_args(given)?;
             let result: ReplSession = repl::status(cx, &args.cwd).await?;
-            vis_extension::encode_result(result)
+            vis_extension::encode_result(result).map(vis_lang::present)
         })
     }
 
@@ -338,7 +353,7 @@ impl Tool for ReplStopTool {
         Box::pin(async move {
             let args: DirectoryArgs = vis_extension::decode_args(given)?;
             let result: ReplSession = repl::stop(cx, &args.cwd).await?;
-            vis_extension::encode_result(result)
+            vis_extension::encode_result(result).map(vis_lang::present)
         })
     }
 
@@ -382,7 +397,7 @@ impl Tool for ReplEvalTool {
             let args: EvalArgs = vis_extension::decode_args(given)?;
             let timeout = args.timeout_ms.unwrap_or(DEFAULT_EVAL_TIMEOUT_MS);
             let result: ReplResult = repl::eval(cx, &args.cwd, &args.code, timeout).await?;
-            vis_extension::encode_result(result)
+            vis_extension::encode_result(result).map(vis_lang::present)
         })
     }
 
@@ -406,11 +421,11 @@ mod tests {
         assert_eq!(one.paths.0, ["a.py"]);
         let many: FormatArgs = serde_json::from_value(json!({"files": ["a.py", "pkg"]})).unwrap();
         assert_eq!(many.paths.0, ["a.py", "pkg"]);
-        let none: LintArgs = serde_json::from_value(json!({})).unwrap();
+        let none: CheckArgs = serde_json::from_value(json!({})).unwrap();
         assert!(none.paths.0.is_empty());
         let tests: TestArgs = serde_json::from_value(json!({"k": "slow", "maxfail": 2})).unwrap();
         assert_eq!((tests.keyword.as_str(), tests.max_failures), ("slow", 2));
-        let fixed: LintArgs = serde_json::from_value(json!({"fix": true})).unwrap();
+        let fixed: CheckArgs = serde_json::from_value(json!({"fix": true})).unwrap();
         assert!(fixed.is_fixed);
         let written: FormatArgs = serde_json::from_value(json!({"written": true})).unwrap();
         assert!(written.is_written);
