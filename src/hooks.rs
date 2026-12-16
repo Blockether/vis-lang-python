@@ -236,6 +236,7 @@ mod tests {
             ("await py.repl_stop()", false),
             ("await py.repl_status()", false),
             ("await py.check()", true),
+            ("await py.format(paths=['demo.py'])", true),
             ("await py . repl_eval('x')", true),
         ] {
             assert_eq!(

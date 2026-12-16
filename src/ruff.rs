@@ -112,6 +112,8 @@ pub fn format_check_argv(ruff: &str, names: &[String]) -> Vec<String> {
         ruff.to_owned(),
         "format".into(),
         "--check".into(),
+        "--no-cache".into(),
+        "--force-exclude".into(),
         "--quiet".into(),
     ];
     argv.extend(names.iter().cloned());
@@ -121,7 +123,12 @@ pub fn format_check_argv(ruff: &str, names: &[String]) -> Vec<String> {
 /// The argv that writes ruff's formatting over `names`.
 #[must_use]
 pub fn format_write_argv(ruff: &str, names: &[String]) -> Vec<String> {
-    let mut argv = vec![ruff.to_owned(), "format".into(), "--quiet".into()];
+    let mut argv = vec![
+        ruff.to_owned(),
+        "format".into(),
+        "--force-exclude".into(),
+        "--quiet".into(),
+    ];
     argv.extend(names.iter().cloned());
     argv
 }
@@ -129,7 +136,13 @@ pub fn format_write_argv(ruff: &str, names: &[String]) -> Vec<String> {
 /// The argv that formats `name`'s text, read on stdin.
 #[must_use]
 pub fn format_stdin_argv(ruff: &str, name: &str) -> Vec<String> {
-    let mut argv = vec![ruff.to_owned(), "format".into(), "--quiet".into()];
+    let mut argv = vec![
+        ruff.to_owned(),
+        "format".into(),
+        "--no-cache".into(),
+        "--force-exclude".into(),
+        "--quiet".into(),
+    ];
     if !name.is_empty() {
         argv.push("--stdin-filename".into());
         argv.push(name.to_owned());
@@ -144,6 +157,9 @@ pub fn check_argv(ruff: &str, names: &[String]) -> Vec<String> {
     let mut argv = vec![
         ruff.to_owned(),
         "check".into(),
+        "--no-fix".into(),
+        "--no-fix-only".into(),
+        "--no-cache".into(),
         "--output-format".into(),
         "json".into(),
         "--quiet".into(),
@@ -155,13 +171,7 @@ pub fn check_argv(ruff: &str, names: &[String]) -> Vec<String> {
 /// The argv that reports every finding for `name`'s text, read on stdin.
 #[must_use]
 pub fn check_stdin_argv(ruff: &str, name: &str) -> Vec<String> {
-    let mut argv = vec![
-        ruff.to_owned(),
-        "check".into(),
-        "--output-format".into(),
-        "json".into(),
-        "--quiet".into(),
-    ];
+    let mut argv = check_argv(ruff, &[]);
     if !name.is_empty() {
         argv.push("--stdin-filename".into());
         argv.push(name.to_owned());
@@ -239,8 +249,11 @@ pub async fn format_files(
     cx: &CallContext,
     files: &[PathBuf],
     root: &Path,
-    is_written: bool,
+    dry: bool,
 ) -> Result<FormatResult, Error> {
+    if files.is_empty() {
+        return Err(errors::arguments("no Python files to format"));
+    }
     let names: Vec<String> = files
         .iter()
         .map(|file| file.to_string_lossy().into_owned())
@@ -277,7 +290,7 @@ pub async fn format_files(
         removed += formatted.lines_removed;
         changed.push(name.clone());
     }
-    let wrote = is_written && !changed.is_empty();
+    let wrote = !dry && !changed.is_empty();
     if wrote {
         let done = vis_lang::run(cx, format_write_argv(&ruff, &changed))
             .env("RAYON_NUM_THREADS", "2")
@@ -310,27 +323,12 @@ pub async fn check_files(
     cx: &CallContext,
     files: &[PathBuf],
     root: &Path,
-    is_fixed: bool,
 ) -> Result<LintResult, Error> {
     let names: Vec<String> = files
         .iter()
         .map(|file| file.to_string_lossy().into_owned())
         .collect();
     let ruff = path(cx, root).await?;
-    if is_fixed {
-        let mut argv = vec![
-            ruff.clone(),
-            "check".into(),
-            "--fix-only".into(),
-            "--quiet".into(),
-        ];
-        argv.extend(names.iter().cloned());
-        vis_lang::run(cx, argv)
-            .env("RAYON_NUM_THREADS", "2")
-            .cwd(root)
-            .timeout(RUFF_TIMEOUT)
-            .await?;
-    }
     let done = vis_lang::run(cx, check_argv(&ruff, &names))
         .env("RAYON_NUM_THREADS", "2")
         .cwd(root)
@@ -445,21 +443,48 @@ mod tests {
         let names = vec!["/p/a.py".to_owned()];
         assert_eq!(
             format_check_argv("ruff", &names),
-            ["ruff", "format", "--check", "--quiet", "/p/a.py"]
+            [
+                "ruff",
+                "format",
+                "--check",
+                "--no-cache",
+                "--force-exclude",
+                "--quiet",
+                "/p/a.py"
+            ]
         );
         assert_eq!(
             format_stdin_argv("ruff", "a.py"),
-            ["ruff", "format", "--quiet", "--stdin-filename", "a.py", "-"]
+            [
+                "ruff",
+                "format",
+                "--no-cache",
+                "--force-exclude",
+                "--quiet",
+                "--stdin-filename",
+                "a.py",
+                "-"
+            ]
         );
         assert_eq!(
             format_stdin_argv("ruff", ""),
-            ["ruff", "format", "--quiet", "-"]
+            [
+                "ruff",
+                "format",
+                "--no-cache",
+                "--force-exclude",
+                "--quiet",
+                "-"
+            ]
         );
         assert_eq!(
             check_argv("ruff", &names),
             [
                 "ruff",
                 "check",
+                "--no-fix",
+                "--no-fix-only",
+                "--no-cache",
                 "--output-format",
                 "json",
                 "--quiet",
@@ -468,7 +493,17 @@ mod tests {
         );
         assert_eq!(
             check_stdin_argv("ruff", ""),
-            ["ruff", "check", "--output-format", "json", "--quiet", "-"]
+            [
+                "ruff",
+                "check",
+                "--no-fix",
+                "--no-fix-only",
+                "--no-cache",
+                "--output-format",
+                "json",
+                "--quiet",
+                "-"
+            ]
         );
     }
 }

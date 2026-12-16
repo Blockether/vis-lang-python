@@ -2,7 +2,7 @@
 
 /// The extension's prompt.
 pub const PROMPT: &str = "Python tools, not shell (signatures: doc(name)):
-- Format -> py.format_code
+- Format -> py.format (paths write by default; dry=True previews; source stays in memory)
 - Lint and check types -> py.check
 - Test without REPL -> py.run_tests (coverage=True: gaps per file)
 - Start with project dependencies -> py.repl_start (install failures in detail)

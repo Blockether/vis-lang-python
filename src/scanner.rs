@@ -442,7 +442,7 @@ impl Scanner {
                         .collect();
                     self.python_tool |= matches!(
                         method.as_str(),
-                        "format_code" | "check" | "run_tests" | "repl_eval"
+                        "format" | "check" | "run_tests" | "repl_eval"
                     );
                 }
             }

@@ -19,8 +19,8 @@ use vis_lang::{
 use crate::{errors, project, pytest, repl, ruff};
 
 /// Method descriptions included in the manifest.
-const FORMAT_DOC: &str = "Format Python with Ruff from the project or PATH.\n\nWith source, the formatted text comes back and nothing is written. With paths, the result lists the files that differ, and is_written rewrites them.";
-const CHECK_DOC: &str = "Check Python with Ruff and an installed project type checker.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Source is never written or type-checked; use paths to check types or apply fixes.";
+const FORMAT_DOC: &str = "Format Python with Ruff from the project or PATH.\n\nPass explicit paths to write files, or use dry=true to preview changes. Pass source instead of paths to format text in memory, even when it is empty.";
+const CHECK_DOC: &str = "Check Python with Ruff and an installed project type checker.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Source is not type-checked; use paths to check types. This tool does not write fixes.";
 const TEST_DOC: &str = "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes `coverage.json`.";
 const START_DOC: &str = "Start a persistent interpreter for this directory, or keep the live one.\n\nIts globals live between calls. A live REPL is never replaced, because its globals are the work.\n\nWith sync_dependencies enabled, uv or Poetry installs dependencies when project files change. An upgrade installs the newest versions those files allow: a pinned version stays. A live REPL refuses upgrade; stop it first.";
 const STATUS_DOC: &str = "Whether this directory has a live interpreter, and what launched it.";
@@ -73,21 +73,44 @@ fn row<A: ArgsSchema, T: schemars::JsonSchema>(
     fields.insert("tag".into(), json!(tag));
     Ok(row)
 }
-
-#[derive(Debug, Default, Deserialize, ExtensionArgs)]
+#[derive(Debug, Deserialize, ExtensionArgs)]
+#[serde(deny_unknown_fields)]
 struct FormatArgs {
-    /// Files or directories to format.
+    /// Explicit files or directories to format, relative to cwd or the workspace.
     #[serde(default, alias = "path", alias = "file", alias = "files")]
-    paths: OneOrMany,
-    /// Format this text instead of files.
+    paths: Option<OneOrMany>,
+    /// Format this text in memory instead of using paths.
     #[serde(default, alias = "code")]
-    source: String,
-    /// Project directory; inferred from paths when empty.
+    source: Option<String>,
+    /// Directory for relative paths; defaults to the workspace.
     #[serde(default)]
     cwd: String,
-    /// Rewrite the files that differ.
-    #[serde(default, alias = "write", alias = "written")]
-    is_written: bool,
+    /// Preview file changes without writing.
+    #[serde(default)]
+    dry: bool,
+}
+
+enum FormatTarget {
+    Source(String),
+    Files { paths: Vec<String>, dry: bool },
+}
+
+impl FormatArgs {
+    fn target(self) -> Result<FormatTarget, Error> {
+        match (self.source, self.paths) {
+            (Some(_), Some(_)) => Err(errors::arguments("pass source or paths, not both")),
+            (Some(source), None) => Ok(FormatTarget::Source(source)),
+            (None, Some(paths))
+                if !paths.0.is_empty() && paths.0.iter().all(|path| !path.trim().is_empty()) =>
+            {
+                Ok(FormatTarget::Files {
+                    paths: paths.0,
+                    dry: self.dry,
+                })
+            }
+            (None, _) => Err(errors::arguments("pass source or nonempty paths to format")),
+        }
+    }
 }
 
 /// Format Python with Ruff from the project or PATH.
@@ -95,7 +118,7 @@ pub struct FormatTool;
 
 impl Tool for FormatTool {
     fn id(&self) -> &'static str {
-        "format_code"
+        "format"
     }
 
     fn namespace(&self) -> Option<&'static str> {
@@ -105,14 +128,24 @@ impl Tool for FormatTool {
     fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
             let args: FormatArgs = vis_extension::decode_args(given)?;
+            let cwd = args.cwd.clone();
+            let target = args.target()?;
             let workspace = workspace(cx).await?;
-            let paths = args.paths.0;
-            let root = root_of(&workspace, &args.cwd, &paths);
-            let result: FormatResult = if args.source.is_empty() {
-                let files = python_files(&root, &paths)?;
-                ruff::format_files(cx, &files, &root, args.is_written).await?
-            } else {
-                ruff::format_source(cx, &args.source, &root, "").await?
+            let result: FormatResult = match target {
+                FormatTarget::Source(source) => {
+                    let root = root_of(&workspace, &cwd, &[]);
+                    ruff::format_source(cx, &source, &root, "").await?
+                }
+                FormatTarget::Files { paths, dry } => {
+                    let root = root_of(&workspace, &cwd, &paths);
+                    let base = if cwd.trim().is_empty() {
+                        workspace
+                    } else {
+                        project::absolute(&cwd, &workspace)
+                    };
+                    let files = python_files(&base, &paths)?;
+                    ruff::format_files(cx, &files, &root, dry).await?
+                }
             };
             vis_extension::encode_result(result).map(vis_lang::present)
         })
@@ -120,7 +153,7 @@ impl Tool for FormatTool {
 
     fn declaration(&self) -> vis_extension::Result<Value> {
         row::<FormatArgs, FormatResult>(
-            "format_code",
+            "format",
             FORMAT_DOC,
             json!({"label": "Format Python code", "presenter": "format", "show_start": false}),
             "mutation",
@@ -129,19 +162,17 @@ impl Tool for FormatTool {
 }
 
 #[derive(Debug, Default, Deserialize, ExtensionArgs)]
+#[serde(deny_unknown_fields)]
 struct CheckArgs {
     /// Files or directories to lint.
     #[serde(default, alias = "path", alias = "file", alias = "files")]
     paths: OneOrMany,
     /// Lint this text instead of files.
     #[serde(default, alias = "code")]
-    source: String,
+    source: Option<String>,
     /// Project directory; inferred from paths when empty.
     #[serde(default)]
     cwd: String,
-    /// Apply ruff's safe fixes first.
-    #[serde(default, alias = "fix", alias = "fixed")]
-    is_fixed: bool,
 }
 
 /// Check Python with Ruff and an installed project type checker.
@@ -162,24 +193,19 @@ impl Tool for CheckTool {
             let workspace = workspace(cx).await?;
             let paths = args.paths.0;
             let root = root_of(&workspace, &args.cwd, &paths);
-            let result: LintResult = if args.source.is_empty() {
+            let result: LintResult = if let Some(source) = args.source {
+                let mut lint = ruff::check_source(cx, &source, &root, "").await?;
+                lint.chosen_by = crate::typecheck::SOURCE_SKIPPED.into();
+                lint
+            } else {
                 let paths = if paths.is_empty() {
                     vec![".".to_owned()]
                 } else {
                     paths
                 };
                 let files = python_files(&root, &paths)?;
-                let lint = ruff::check_files(cx, &files, &root, args.is_fixed).await?;
+                let lint = ruff::check_files(cx, &files, &root).await?;
                 crate::typecheck::combine(cx, &root, &files, lint).await?
-            } else {
-                if args.is_fixed {
-                    return Err(errors::arguments(
-                        "is_fixed rewrites files; pass paths to apply fixes",
-                    ));
-                }
-                let mut lint = ruff::check_source(cx, &args.source, &root, "").await?;
-                lint.chosen_by = crate::typecheck::SOURCE_SKIPPED.into();
-                lint
             };
             let checker = result.chosen_by.clone();
             vis_extension::encode_result(result).map(|value| {
@@ -418,19 +444,51 @@ mod tests {
     #[test]
     fn a_path_may_come_as_one_name_a_list_or_an_alias() {
         let one: FormatArgs = serde_json::from_value(json!({"path": "a.py"})).unwrap();
-        assert_eq!(one.paths.0, ["a.py"]);
+        assert_eq!(one.paths.unwrap().0, ["a.py"]);
         let many: FormatArgs = serde_json::from_value(json!({"files": ["a.py", "pkg"]})).unwrap();
-        assert_eq!(many.paths.0, ["a.py", "pkg"]);
+        assert_eq!(many.paths.unwrap().0, ["a.py", "pkg"]);
         let none: CheckArgs = serde_json::from_value(json!({})).unwrap();
         assert!(none.paths.0.is_empty());
         let tests: TestArgs = serde_json::from_value(json!({"k": "slow", "maxfail": 2})).unwrap();
         assert_eq!((tests.keyword.as_str(), tests.max_failures), ("slow", 2));
-        let fixed: CheckArgs = serde_json::from_value(json!({"fix": true})).unwrap();
-        assert!(fixed.is_fixed);
-        let written: FormatArgs = serde_json::from_value(json!({"written": true})).unwrap();
-        assert!(written.is_written);
+        assert!(vis_extension::decode_args::<CheckArgs>(json!({"fix": true})).is_err());
+        let dry: FormatArgs = serde_json::from_value(json!({"dry": true})).unwrap();
+        assert!(dry.dry);
         let evaluated: EvalArgs = serde_json::from_value(json!({"source": "x"})).unwrap();
         assert_eq!(evaluated.code, "x");
+    }
+
+    #[test]
+    fn format_requires_an_explicit_safe_target_and_defaults_to_writing() {
+        let parse = |value| {
+            let args: FormatArgs = vis_extension::decode_args(value)?;
+            args.target()
+        };
+        assert!(matches!(
+            parse(json!({"paths": "a.py"})).unwrap(),
+            FormatTarget::Files { dry: false, .. }
+        ));
+        assert!(matches!(
+            parse(json!({"paths": ["a.py"], "dry": true})).unwrap(),
+            FormatTarget::Files { dry: true, .. }
+        ));
+        for options in [json!({"source": ""}), json!({"source": "", "dry": true})] {
+            assert!(matches!(parse(options).unwrap(), FormatTarget::Source(s) if s.is_empty()));
+        }
+        for options in [
+            json!({}),
+            json!({"paths": []}),
+            json!({"paths": ""}),
+            json!({"paths": ["a.py", " "]}),
+            json!({"cwd": "pkg"}),
+            json!({"source": "", "paths": "a.py"}),
+            json!({"source": "x=1", "paths": []}),
+            json!({"paths": "a.py", "is_written": false}),
+            json!({"paths": "a.py", "write": false}),
+            json!({"paths": "a.py", "written": false}),
+        ] {
+            assert!(parse(options.clone()).is_err(), "accepted {options}");
+        }
     }
 
     #[test]

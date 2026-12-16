@@ -49,6 +49,40 @@ assert all(actual[key] == value for key, value in expected.items()), actual
 assert isinstance(actual["text"], str) and actual["text"], actual
 print(actual["text"])""")
     run(r'''from pathlib import Path
+sample = Path('format file.py')
+ignored = Path('ignored.py')
+config = Path('ruff.toml')
+config.write_text('[format]\nexclude = ["ignored.py"]\n')
+sample.write_text('x=1\n')
+ignored.write_text('x=2\n')
+assert (await py.format(source=''))['source'] == ''
+assert (await py.format(source='y=2', dry=True))['source'] == 'y = 2\n'
+for options in ({}, {'paths': []}, {'paths': ''}, {'paths': ['format file.py', ' ']},
+                {'paths': ['format file.py', 'missing.py']}, {'paths': [], 'source': ''},
+                {'paths': 'format file.py', 'is_written': False},
+                {'paths': 'format file.py', 'write': False}):
+    try:
+        await py.format(**options)
+    except Exception:
+        pass
+    else:
+        raise AssertionError(f'format accepted {options!r}')
+    assert sample.read_text() == 'x=1\n'
+r = await py.format(paths=[str(sample), str(ignored)], dry=True)
+assert len(r['changed']) == 1 and not r['is_written'], r
+assert r['lines_added'] == r['lines_removed'] == 1, r
+assert sample.read_text() == 'x=1\n'
+r = await py.format(paths=[str(sample), str(ignored)])
+assert r['is_written'] and r['changed'] == [str(sample.resolve())], r
+assert sample.read_text() == 'x = 1\n'
+assert ignored.read_text() == 'x=2\n'
+assert not (await py.format(paths=[str(sample)]))['is_written']
+sample.unlink()
+ignored.unlink()
+config.unlink()''')
+    run(r'''from pathlib import Path
+config = Path('ruff.toml')
+config.write_text('fix=true\nfix-only=true\n')
 check_file = Path('check file.py')
 source = 'import os\nvalue: int = "wrong"\n'
 check_file.write_text(source)
@@ -65,6 +99,7 @@ if __import__('os').name != 'nt':
     checker.unlink()
 assert check_file.read_text() == source
 check_file.unlink()
+config.unlink()
 print(r['text'])''')
     run("""from pathlib import Path
 sample = Path('test_sample.py')

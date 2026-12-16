@@ -18,8 +18,10 @@ print((await py.repl_eval("answer"))["text"])
 await py.repl_stop()
 ```
 
-`py.format_code` formats with Ruff. `py.check` runs Ruff and one installed
-project type checker. Results keep their fields and provide a printable `text` summary.
+`py.format(paths=["src"])` formats files with Ruff. Add `dry=True` to preview
+without writing, or pass `source` instead of `paths` to format text in memory.
+`py.check` runs Ruff and one installed project type checker without applying fixes.
+Results keep their fields and provide a printable `text` summary.
 
 The first Vis block that uses a Python work tool warms the REPL in a recognized
 Python project. Elsewhere, call `py.repl_start()` first. `(await py.repl_status())["state"]`

@@ -1,6 +1,6 @@
 [
   {
-    "tool": "format_code",
+    "tool": "format",
     "options": {"source": "x=1\n"},
     "result": {
       "language": "python", "changed": [], "unchanged": [], "source": "x = 1\n",

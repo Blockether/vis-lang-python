@@ -162,6 +162,7 @@ mod tests {
             1
         );
         assert!(python_files(&dir.0, &[dir.0.join("gone").display().to_string()]).is_err());
+        assert!(python_files(&dir.0, &["a.py".into(), "gone".into()]).is_err());
     }
 
     #[test]
