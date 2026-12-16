@@ -350,9 +350,15 @@ impl Tool for RunTestsTool {
                             "Stale result: files changed during the test run. Run pytest again.",
                         );
                     }
-                    _ => {
+                    Ok(_) => {
                         result.is_passed = false;
                         notes.push("Cannot verify the test result: change history was lost during the run.");
+                    }
+                    Err(_) => {
+                        result.is_passed = false;
+                        notes.push(
+                            "Cannot verify the test result: gateway change history is unavailable.",
+                        );
                     }
                 }
             } else {

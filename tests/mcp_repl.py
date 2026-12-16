@@ -114,9 +114,9 @@ r = await py.run_tests(paths=[str(sample)])
 assert r['failed'] == 1 and not r['is_passed'] and r['failures'], r
 sample.write_text('def test_sample(): assert True')
 r = await py.run_tests(paths=[str(sample)], coverage=True)
-assert r['is_passed'] and r['passed'] == 1 and r['coverage'], r
+assert r['is_passed'] and r['passed'] == 1 and r['coverage'], (r['is_passed'], r['output'])
 report = Path(r['coverage']['report'])
-assert report.is_file() and not Path('coverage.json').exists(), r
+assert report.is_file() and not Path('coverage.json').exists(), (str(report), report.is_file())
 again = await py.run_tests(paths=[str(sample)], coverage=True)
 assert again['coverage']['report'] != str(report) and report.is_file(), again
 assert not (await py.run_tests(paths=['missing.py']))['is_passed']
@@ -124,7 +124,7 @@ assert not (await py.run_tests(keyword='no_such_test'))['is_passed']
 plugin = Path('conftest.py')
 plugin.write_text('def pytest_sessionfinish(session): session.exitstatus = 3')
 r = await py.run_tests()
-assert r['passed'] == 1 and not r['is_passed'], r
+assert r['passed'] == 1 and not r['is_passed'], ('exit status', r['output'])
 plugin.unlink()
 mutator = Path('test_mutator.py')
 mutator.write_text("def test_change(): open('changed.py', 'w').write('x = 1')")

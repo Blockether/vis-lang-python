@@ -1,7 +1,18 @@
 //! Locate tools and read their reports.
 
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 use vis_extension::{CallContext, Error};
+
+/// Scratch shared by session code and the extension, unlike worker temp files.
+pub(crate) async fn session_scratch(cx: &CallContext) -> Result<PathBuf, Error> {
+    let env: BTreeMap<String, String> = cx.host_call("hook-env", ()).await?;
+    env.get("VIS_SESSION_TMPDIR")
+        .map(PathBuf::from)
+        .ok_or_else(|| crate::errors::failed("Missing session scratch"))
+}
 
 /// The first line of `text` that is not blank.
 #[must_use]

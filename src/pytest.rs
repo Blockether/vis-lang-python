@@ -170,7 +170,12 @@ pub async fn run(
     measured: bool,
 ) -> Result<TestResult, Error> {
     let python = interpreter::command(cx, options.root).await?;
-    let workspace = workspace(cx.temp_dir().await?)?;
+    let base = if measured {
+        shell::session_scratch(cx).await?
+    } else {
+        cx.temp_dir().await?
+    };
+    let workspace = workspace(base)?;
     let result = run_in(cx, &python, options, &workspace, measured).await;
     let _ = std::fs::remove_dir_all(&workspace);
     result

@@ -186,15 +186,12 @@ pub fn abbreviate_home(path: &Path) -> String {
 /// # Errors
 /// The directory cannot be created or written.
 async fn rendezvous(cx: &CallContext, dir: &Path) -> Result<PathBuf, Error> {
-    let env: BTreeMap<String, String> = cx.host_call("hook-env", ()).await?;
-    let scratch = env
-        .get("VIS_SESSION_TMPDIR")
-        .ok_or_else(|| errors::failed("Missing session scratch"))?;
+    let scratch = crate::shell::session_scratch(cx).await?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let place = Path::new(scratch).join(format!("{}-{}-{nonce}", id_of(dir), std::process::id()));
+    let place = scratch.join(format!("{}-{}-{nonce}", id_of(dir), std::process::id()));
     std::fs::create_dir(&place)?;
     let driver = place.join("driver.py");
     if !std::fs::read_to_string(&driver).is_ok_and(|text| text == DRIVER) {
