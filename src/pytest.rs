@@ -73,22 +73,13 @@ pub fn coverage_argv(python: &[String], target: &Path) -> Vec<String> {
 }
 
 /// A private directory for the report and the coverage data, outside the project.
-fn workspace(base: PathBuf) -> PathBuf {
+fn workspace(base: PathBuf) -> Result<PathBuf, Error> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     let directory = base.join(format!("vis-lang-python-{}-{stamp}", std::process::id()));
-    let _ = std::fs::create_dir_all(&directory);
-    directory
-}
-
-enum Outcome {
-    Report {
-        report: PathBuf,
-        output: String,
-        duration_ms: u64,
-    },
-    NoCoverage(String),
+    std::fs::create_dir(&directory)?;
+    Ok(directory)
 }
 
 /// One pytest run, as the start of a test run.
@@ -98,7 +89,7 @@ async fn attempt(
     options: &Options<'_>,
     workspace: &Path,
     measured: bool,
-) -> Result<Outcome, Error> {
+) -> Result<Option<TestResult>, Error> {
     let report = workspace.join("report.xml");
     let mut call = vis_lang::run(
         cx,
@@ -112,6 +103,11 @@ async fn attempt(
         ),
     )
     .cwd(options.root)
+    .env(
+        "PYTHONPYCACHEPREFIX",
+        workspace.join("bytecode").to_string_lossy(),
+    )
+    .env("PYTHONDONTWRITEBYTECODE", "1")
     .timeout(RUN_TIMEOUT);
     if measured {
         call = call.env(
@@ -122,14 +118,17 @@ async fn attempt(
     let done = call.await?;
     let output = errors::tail(&format!("{}{}", done.out, done.err), OUTPUT_TAIL);
     if report.is_file() {
-        return Ok(Outcome::Report {
-            report,
-            output,
-            duration_ms: done.duration_ms,
-        });
+        let mut result = result_of(&report, &output, done.duration_ms)?;
+        if !done.is_ok() {
+            result.is_passed = false;
+            result
+                .output
+                .push_str(&format!("\npytest exited with status {}.", done.exit_code));
+        }
+        return Ok(Some(result));
     }
     if measured && output.contains("No module named coverage") {
-        return Ok(Outcome::NoCoverage(output));
+        return Ok(None);
     }
     if output.contains("No module named pytest") {
         return Err(errors::missing(format!(
@@ -171,7 +170,7 @@ pub async fn run(
     measured: bool,
 ) -> Result<TestResult, Error> {
     let python = interpreter::command(cx, options.root).await?;
-    let workspace = workspace(cx.temp_dir().await?);
+    let workspace = workspace(cx.temp_dir().await?)?;
     let result = run_in(cx, &python, options, &workspace, measured).await;
     let _ = std::fs::remove_dir_all(&workspace);
     result
@@ -184,37 +183,18 @@ async fn run_in(
     workspace: &Path,
     measured: bool,
 ) -> Result<TestResult, Error> {
-    let (report, output, duration_ms) =
-        match attempt(cx, python, options, workspace, measured).await? {
-            Outcome::Report {
-                report,
-                output,
-                duration_ms,
-            } => (report, output, duration_ms),
-            Outcome::NoCoverage(_unmeasured) => {
-                let (report, plain, plain_ms) =
-                    match attempt(cx, python, options, workspace, false).await? {
-                        Outcome::Report {
-                            report,
-                            output,
-                            duration_ms,
-                        } => (report, output, duration_ms),
-                        Outcome::NoCoverage(other) => {
-                            return Err(errors::failed(format!(
-                                "pytest wrote no report: {}",
-                                errors::tail(other.trim(), 1000)
-                            )));
-                        }
-                    };
-                let why = format!("coverage.py is not installed. {COVERAGE_HINT}");
-                return result_of(&report, &noted(&plain, &why), plain_ms);
-            }
-        };
-    let mut result = result_of(&report, &output, duration_ms)?;
+    let Some(mut result) = attempt(cx, python, options, workspace, measured).await? else {
+        let mut plain = attempt(cx, python, options, workspace, false)
+            .await?
+            .ok_or_else(|| errors::failed("pytest wrote no report"))?;
+        let why = format!("coverage.py is not installed. {COVERAGE_HINT}");
+        plain.output = noted(&plain.output, &why);
+        return Ok(plain);
+    };
     if !measured {
         return Ok(result);
     }
-    let target = options.root.join(coverage::REPORT);
+    let target = workspace.with_extension(coverage::REPORT);
     let written = vis_lang::run(cx, coverage_argv(python, &target))
         .cwd(options.root)
         .timeout(RUN_TIMEOUT)
@@ -230,7 +210,7 @@ async fn run_in(
         } else {
             said
         };
-        result.output = noted(&output, &why);
+        result.output = noted(&result.output, &why);
         return Ok(result);
     }
     let text = shell::read_text(&target)?;

@@ -115,6 +115,23 @@ assert r['failed'] == 1 and not r['is_passed'] and r['failures'], r
 sample.write_text('def test_sample(): assert True')
 r = await py.run_tests(paths=[str(sample)], coverage=True)
 assert r['is_passed'] and r['passed'] == 1 and r['coverage'], r
+report = Path(r['coverage']['report'])
+assert report.is_file() and not Path('coverage.json').exists(), r
+again = await py.run_tests(paths=[str(sample)], coverage=True)
+assert again['coverage']['report'] != str(report) and report.is_file(), again
+assert not (await py.run_tests(paths=['missing.py']))['is_passed']
+assert not (await py.run_tests(keyword='no_such_test'))['is_passed']
+plugin = Path('conftest.py')
+plugin.write_text('def pytest_sessionfinish(session): session.exitstatus = 3')
+r = await py.run_tests()
+assert r['passed'] == 1 and not r['is_passed'], r
+plugin.unlink()
+mutator = Path('test_mutator.py')
+mutator.write_text("def test_change(): open('changed.py', 'w').write('x = 1')")
+r = await py.run_tests(paths=[str(mutator)])
+assert not r['is_passed'] and 'changed during' in r['text'], r
+mutator.unlink()
+Path('changed.py').unlink()
 other = Path('test_other.py')
 other.write_text('def test_other(): assert False')
 r = await py.run_tests(affected=True)
@@ -161,6 +178,15 @@ assert (await py.repl_eval('(kept, refresh_sample.answer())'))['value'] == '(40,
 assert not (await py.repl_refresh()).get('error')
 assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '2'
 assert 'kept' in (await py.repl_eval('kept'))['error']""")
+    run("""unchanged = await py.repl_refresh()
+assert not unchanged.get('error') and 'Reloaded' not in unchanged['output'], unchanged""")
+    git("restore", "refresh_sample.py")
+    run("""assert not (await py.repl_refresh()).get('error')
+assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '0'""")
+    (project / "refresh_sample.py").write_text("def answer(): return 3\n")
+    git("-c", "user.name=Vis Test", "-c", "user.email=test@example.com", "commit", "-qam", "change")
+    run("""assert not (await py.repl_refresh()).get('error')
+assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '3'""")
     run("""refresh_sample.unlink()
 refused = await py.repl_refresh()
 assert 'missing' in refused['error'], refused

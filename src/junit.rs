@@ -26,7 +26,6 @@ pub fn result_of(report: &str, output: &str, duration_ms: u64) -> Result<TestRes
     let mut reader = Reader::from_str(report);
     reader.config_mut().trim_text(false);
     let mut totals = Totals::default();
-    let mut failures = Vec::new();
     let mut current: Option<Case> = None;
     let mut problem: Option<Problem> = None;
     loop {
@@ -45,7 +44,7 @@ pub fn result_of(report: &str, output: &str, duration_ms: u64) -> Result<TestRes
                 b"testsuite" => totals.add(&start),
                 b"failure" | b"error" => {
                     if let Some(case) = current.as_ref() {
-                        failures.push(case.failure(&Problem::of(&start)));
+                        totals.record(case, &Problem::of(&start));
                     }
                 }
                 _ => {}
@@ -63,7 +62,7 @@ pub fn result_of(report: &str, output: &str, duration_ms: u64) -> Result<TestRes
             Event::End(end) => match end.name().as_ref() {
                 b"failure" | b"error" => {
                     if let (Some(case), Some(problem)) = (current.as_ref(), problem.take()) {
-                        failures.push(case.failure(&problem));
+                        totals.record(case, &problem);
                     }
                 }
                 b"testcase" => current = None,
@@ -82,9 +81,9 @@ pub fn result_of(report: &str, output: &str, duration_ms: u64) -> Result<TestRes
         failed: totals.failed,
         skipped: totals.skipped,
         duration_ms,
-        failures,
         output: output.trim().to_owned(),
-        is_passed: totals.failed == 0,
+        is_passed: totals.total > 0 && totals.failed == 0 && totals.failures.is_empty(),
+        failures: totals.failures,
         coverage: None,
     })
 }
@@ -94,6 +93,8 @@ struct Totals {
     total: u32,
     failed: u32,
     skipped: u32,
+    failures: Vec<TestFailure>,
+    failed_cases: std::collections::HashMap<Case, usize>,
 }
 
 impl Totals {
@@ -102,8 +103,27 @@ impl Totals {
         self.failed += count(suite, "failures") + count(suite, "errors");
         self.skipped += count(suite, "skipped");
     }
+
+    // pytest emits another testcase for a failed teardown, but counts one test.
+    fn record(&mut self, case: &Case, problem: &Problem) {
+        let failure = case.failure(problem);
+        if problem.error
+            && let Some(index) = self.failed_cases.remove(case)
+        {
+            self.failures[index]
+                .message
+                .push_str(&format!("\n{}", failure.message));
+            self.failed = self.failed.saturating_sub(1);
+        } else {
+            if !problem.error {
+                self.failed_cases.insert(case.clone(), self.failures.len());
+            }
+            self.failures.push(failure);
+        }
+    }
 }
 
+#[derive(Clone, Hash, Eq, PartialEq)]
 struct Case {
     name: String,
     classname: String,
@@ -159,6 +179,7 @@ impl Case {
 }
 
 struct Problem {
+    error: bool,
     message: String,
     text: String,
 }
@@ -166,6 +187,7 @@ struct Problem {
 impl Problem {
     fn of(start: &BytesStart<'_>) -> Self {
         Self {
+            error: name_of(start) == b"error",
             message: attr(start, "message").unwrap_or_default(),
             text: String::new(),
         }
@@ -233,6 +255,27 @@ E       assert 1 == 2</failure>
         assert_eq!(result.failures[0].message, "assert 1 == 2");
         assert_eq!(result.failures[1].test, "test_boom");
         assert_eq!(result.failures[1].message, "fixture 'db' not found");
+    }
+
+    #[test]
+    fn empty_discovery_is_not_a_pass() {
+        assert!(
+            !result_of(r#"<testsuite tests="0"/>"#, "", 0)
+                .unwrap()
+                .is_passed
+        );
+    }
+
+    #[test]
+    fn a_test_and_its_teardown_fail_only_once() {
+        let xml = r#"<testsuite tests="2" failures="1" errors="1">
+            <testcase name="bad"><failure message="assert"/></testcase>
+            <testcase name="bad"><error message="failed on teardown with error"/></testcase>
+            <testcase name="good"/></testsuite>"#;
+        let result = result_of(xml, "", 0).unwrap();
+        assert_eq!((result.total, result.failed, result.passed), (2, 1, 1));
+        assert_eq!(result.failures.len(), 1);
+        assert!(result.failures[0].message.contains("teardown"));
     }
 
     #[test]

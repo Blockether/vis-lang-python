@@ -65,7 +65,18 @@ struct Session {
     sync: Option<crate::environment::Sync>,
     /// True while code that ignored an interrupt can still hold the driver.
     stuck: bool,
+    changes: Changes,
     quiet: Duration,
+}
+
+/// A missing baseline cannot safely be recovered by taking a later snapshot.
+enum Changes {
+    New,
+    Unavailable,
+    Since {
+        revision: String,
+        pending: Vec<String>,
+    },
 }
 
 thread_local! {
@@ -421,6 +432,12 @@ async fn launch(
     let started = shell
         .args(words)
         .cwd(dir.to_string_lossy())
+        // Avoid importing stale timestamp-based bytecode on the first eval.
+        .env(
+            "PYTHONPYCACHEPREFIX",
+            place.join("bytecode").to_string_lossy(),
+        )
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("VIS_LANG_RENDEZVOUS", place.to_string_lossy())
         .env("VIS_LANG_IDLE_S", limit.to_string())
         .stdin_open(true)
@@ -435,6 +452,7 @@ async fn launch(
         ids: 0,
         sync,
         stuck: false,
+        changes: Changes::New,
         quiet,
     })
 }
@@ -586,18 +604,7 @@ pub async fn refresh(
         .session_root()
         .await?
         .ok_or_else(|| errors::failed("the session has no working directory"))?;
-    let paths = if modules.is_empty() {
-        let snapshot = vis_lang::affected(cx).await?;
-        if !snapshot.complete {
-            return Err(errors::failed(
-                "The change snapshot is incomplete; pass loaded module names in dependency order. The REPL was not changed.",
-            ));
-        }
-        snapshot.paths
-    } else {
-        Vec::new()
-    };
-    let request = json!({"op": "refresh", "root": root, "paths": paths, "modules": modules});
+    let request = json!({"op": "refresh", "root": root, "modules": modules});
     run_request(cx, &dir, "", request, timeout_ms).await
 }
 
@@ -624,6 +631,35 @@ async fn run_request(
         ACTIVE.with(|active| active.borrow_mut().insert(lease.id.clone(), "warming"));
         await_startup(cx, session).await?;
         ACTIVE.with(|active| active.borrow_mut().insert(lease.id.clone(), "busy"));
+    }
+    // Take the baseline under the lease, before the first user import. An
+    // ordinary eval must never acknowledge changes to already loaded code.
+    if matches!(session.changes, Changes::New) {
+        session.changes = match vis_lang::affected(cx).await {
+            Ok(snapshot) if snapshot.complete => Changes::Since {
+                revision: snapshot.revision,
+                pending: Vec::new(),
+            },
+            _ => Changes::Unavailable,
+        };
+    }
+    let mut next = None;
+    if request["op"] == "refresh" {
+        let mut paths = Vec::new();
+        if let Changes::Since { revision, pending } = &session.changes
+            && let Ok(snapshot) = vis_lang::affected_since(cx, revision).await
+            && snapshot.complete
+        {
+            paths = snapshot.paths;
+            paths.extend_from_slice(pending);
+            next = Some(snapshot.revision);
+        }
+        if next.is_none() && request["modules"] == json!([]) {
+            return Err(errors::failed(
+                "The change history is incomplete; pass loaded module names in dependency order. The REPL was not changed.",
+            ));
+        }
+        request["paths"] = json!(paths);
     }
     // If the caller is cancelled, the interpreter can still be evaluating.
     session.stuck = true;
@@ -691,6 +727,14 @@ async fn run_request(
         }
         Err(error) => return Err(error),
     };
+    if let Some(revision) = next
+        && answer["ok"] == true
+    {
+        // Explicit refresh may have left other loaded modules untouched.
+        let pending = serde_json::from_value(answer["pending"].clone())
+            .map_err(|_| errors::failed("missing pending paths in refresh reply"))?;
+        session.changes = Changes::Since { revision, pending };
+    }
     let mut answer = result_of(session, &answer, code, began);
     if let Some(proposal) = accepted {
         answer.repairs = proposal.notes();
@@ -909,6 +953,23 @@ mod tests {
         assert_eq!(
             ask(json!({"id": "rollback", "code": "sample.value()"}))["value"],
             "2"
+        );
+        let first = place.join("first.py");
+        std::fs::write(&first, "old = 1\n").unwrap();
+        ask(json!({"id": "first", "code": "import first"}));
+        std::fs::write(&first, "new = 2\n").unwrap();
+        let failed = ask(refresh("batch", &["first", "sample"]));
+        assert_eq!(failed["ok"], false);
+        assert_eq!(
+            ask(json!({"id":"restored", "code":"(first.old, hasattr(first, 'new'))"}))["value"],
+            "(1, False)"
+        );
+        let retry = ask(refresh("retry", &["first"]));
+        assert_eq!(retry["ok"], true);
+        assert_eq!(retry["pending"], json!(["sample.py"]));
+        assert_eq!(
+            ask(json!({"id":"clean", "code":"(hasattr(first, 'old'), first.new)"}))["value"],
+            "(False, 2)"
         );
         std::fs::remove_file(source).unwrap();
         let removed = ask(refresh("removed", &[]));

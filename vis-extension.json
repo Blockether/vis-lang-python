@@ -676,7 +676,7 @@
             "label": "Refresh Python REPL",
             "presenter": "repl"
           },
-          "doc": "Reload Python source modules in the live interpreter without restarting it. With no modules, use the gateway's snapshot to find a single changed loaded module. Pass modules in dependency order to reload several explicitly. Existing imports made with `from ... import ...` and existing instances can still point to old code. Refresh never discards REPL globals or restarts the interpreter.",
+          "doc": "Reload Python source modules in the live interpreter without restarting it. With no modules, find a single loaded module changed since the first eval or last successful refresh. Pass modules in dependency order to reload several explicitly. Existing imports made with `from ... import ...` and existing instances can still point to old code. Refresh never discards REPL globals or restarts the interpreter.",
           "id": "repl_refresh",
           "parameters": [
             {
@@ -970,7 +970,7 @@
             "label": "Run Python tests",
             "presenter": "tests"
           },
-          "doc": "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes `coverage.json`. With affected=true, use the gateway snapshot and fall back to full project discovery: Python imports and pytest plugins can load dependencies dynamically.",
+          "doc": "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes a private JSON report in session scratch. Empty discovery, nonzero exit and detected changes during the run do not pass. With affected=true, use the gateway snapshot and fall back to full project discovery: Python imports and pytest plugins can load dependencies dynamically.",
           "id": "run_tests",
           "parameters": [
             {

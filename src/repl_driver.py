@@ -10,6 +10,7 @@ import ast
 import contextlib
 import importlib
 import importlib.machinery
+import importlib.util
 import io
 import json
 import linecache
@@ -113,15 +114,18 @@ def _syntax_error(ex):
 
 def _refresh(req):
     root = Path(req["root"]).resolve()
-    names = req["modules"]
-    if not names:
-        changed = {(root / path).resolve() for path in req["paths"]}
+    names = list(dict.fromkeys(req["modules"]))
+    changed = {(root / path).resolve(): path for path in req["paths"]}
+    matches = {}
+    if changed:
         for name, module in tuple(sys.modules.items()):
             if not isinstance(module, types.ModuleType):
                 continue
             origin = vars(module).get("__file__")
-            if isinstance(origin, str) and Path(origin).resolve() in changed:
-                names.append(name)
+            if isinstance(origin, str) and (path := Path(origin).resolve()) in changed:
+                matches[name] = changed[path]
+    if not names:
+        names = list(matches)
         if len(names) > 1:
             raise ValueError(
                 f"Several loaded modules match the changes: {', '.join(names)}. "
@@ -131,7 +135,7 @@ def _refresh(req):
     # Compile all requested source before executing any of it. Read source
     # bytes directly: timestamp-based bytecode may still look fresh after an edit.
     prepared = []
-    for name in dict.fromkeys(names):
+    for name in names:
         module = sys.modules.get(name)
         if not isinstance(module, types.ModuleType):
             raise TypeError(f"{name} is not loaded in this REPL.")
@@ -147,34 +151,43 @@ def _refresh(req):
                 f"Source for {name} is missing. Refresh cannot unload modules. "
                 "Restart only after confirming that REPL globals can be lost."
             )
-        prepared.append((name, module, compile(path.read_bytes(), str(path), "exec")))
+        code = compile(path.read_bytes(), str(path), "exec")
+        fresh = vars(importlib.util.module_from_spec(spec))
+        prepared.append((name, module, code, fresh, vars(module).copy()))
 
     importlib.invalidate_caches()
     linecache.clearcache()
-    for name, module, code in prepared:
-        namespace = vars(module)
-        saved = namespace.copy()
-        try:
+    try:
+        for _, module, code, fresh, _ in prepared:
+            namespace = vars(module)
+            namespace.clear()
+            namespace.update(fresh)
             exec(code, namespace)  # noqa: S102 - the user asked to reload this source
-        except BaseException:
-            # Restore names, not side effects. Earlier successful reloads stay.
+    except BaseException:
+        # Restore every requested namespace. External effects and mutations remain.
+        for _, module, _, _, saved in prepared:
+            namespace = vars(module)
             namespace.clear()
             namespace.update(saved)
-            raise
+        print("Restored module names. Side effects and object mutations may remain.")
+        raise
+    for name in names:
         print(f"Reloaded {name}.")
     if not prepared:
         print("No loaded modules match the gateway snapshot.")
     print("Existing imports and instances can still refer to old code; rebind them as needed.")
+    return [path for name, path in matches.items() if name not in names]
 
 
 def _run(code, refresh=None):
     out, err = _Capture(), _Capture()
+    pending = []
     value, ok, exc, syntax = None, True, "", None
     _busy[0] = True
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             if refresh is not None:
-                _refresh(refresh)
+                pending = _refresh(refresh)
             else:
                 try:
                     prefix, last = _compile(code)
@@ -195,6 +208,7 @@ def _run(code, refresh=None):
         _busy[0] = False
     return {
         "ok": ok,
+        "pending": pending,
         "out": out.getvalue(),
         "err": err.getvalue(),
         "value": (_repr(value) if value is not None else None),

@@ -210,8 +210,8 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
 name = "vis-contract"
-version = "1.8.0"
-source = "git+https://github.com/Blockether/vis?rev=87bf80b4bcbbbc4bcec039e20b9050df5e3c819f#87bf80b4bcbbbc4bcec039e20b9050df5e3c819f"
+version = "1.9.0"
+source = "git+https://github.com/Blockether/vis?rev=98913b5921c68c0a55e1f1870e8965cf9d785a8b#98913b5921c68c0a55e1f1870e8965cf9d785a8b"
 dependencies = [
  "schemars",
  "serde",
@@ -219,8 +219,8 @@ dependencies = [
 
 [[package]]
 name = "vis-extension"
-version = "1.8.0"
-source = "git+https://github.com/Blockether/vis?rev=87bf80b4bcbbbc4bcec039e20b9050df5e3c819f#87bf80b4bcbbbc4bcec039e20b9050df5e3c819f"
+version = "1.9.0"
+source = "git+https://github.com/Blockether/vis?rev=98913b5921c68c0a55e1f1870e8965cf9d785a8b#98913b5921c68c0a55e1f1870e8965cf9d785a8b"
 dependencies = [
  "schemars",
  "serde",
@@ -232,8 +232,8 @@ dependencies = [
 
 [[package]]
 name = "vis-extension-macros"
-version = "1.8.0"
-source = "git+https://github.com/Blockether/vis?rev=87bf80b4bcbbbc4bcec039e20b9050df5e3c819f#87bf80b4bcbbbc4bcec039e20b9050df5e3c819f"
+version = "1.9.0"
+source = "git+https://github.com/Blockether/vis?rev=98913b5921c68c0a55e1f1870e8965cf9d785a8b#98913b5921c68c0a55e1f1870e8965cf9d785a8b"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -242,8 +242,8 @@ dependencies = [
 
 [[package]]
 name = "vis-lang"
-version = "1.8.0"
-source = "git+https://github.com/Blockether/vis?rev=87bf80b4bcbbbc4bcec039e20b9050df5e3c819f#87bf80b4bcbbbc4bcec039e20b9050df5e3c819f"
+version = "1.9.0"
+source = "git+https://github.com/Blockether/vis?rev=98913b5921c68c0a55e1f1870e8965cf9d785a8b#98913b5921c68c0a55e1f1870e8965cf9d785a8b"
 dependencies = [
  "schemars",
  "serde",

@@ -27,19 +27,25 @@ Results keep their fields and provide a printable `text` summary.
 including untracked files, deletions and both sides of renames. It returns a
 revision and a `complete` flag. `py.run_tests(affected=True)` uses full project
 discovery: Python imports and pytest plugins can load dependencies dynamically.
-Do not combine `affected=True` with paths or a keyword filter.
+Do not combine `affected=True` with paths or a keyword filter. Empty discovery,
+a nonzero pytest exit or changes detected during a run make `is_passed` false.
+Without a complete snapshot, regular runs report pytest's result as unverified;
+`affected=True` cannot pass. Coverage reports are private to each run. Read
+`coverage.report` for the JSON path in session scratch.
 
 The first Vis block that uses a Python work tool warms the REPL in a recognized
 Python project. Elsewhere, call `py.repl_start()` first. `(await py.repl_status())["state"]`
 reports `warming`, `ready`, `busy` or `stopped`.
 Each project keeps its own globals between calls. `py.repl_refresh()` reloads
-one loaded source module that matches the current gateway snapshot. To refresh
+one loaded source module changed since the first eval or last successful
+refresh, including edits committed or restored by Git. To refresh
 several modules or paths not in the snapshot, pass loaded module names in
 dependency order, such as `py.repl_refresh(modules=["pkg.model", "pkg.app"])`.
 Existing `from` imports and instances can still point to old code. Refresh runs
-module code again, so its side effects are not undone. If you need a clean
-interpreter, confirm the loss of globals before calling `py.repl_stop()`
-and `py.repl_start()`; refresh never restarts it.
+module code with fresh names. A failed batch restores the requested modules’
+bindings, not object mutations, new imports or external side effects. If you
+need a clean interpreter, confirm the loss of globals before calling
+`py.repl_stop()` and `py.repl_start()`; refresh never restarts it.
 
 Edit hooks
 check changed files, apply structural repairs only after a successful parse,

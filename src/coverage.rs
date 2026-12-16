@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use vis_lang::{CoverageGap, CoverageResult, FileCoverage};
 
-/// The report the run writes in the project root.
+/// The report the run writes in session scratch.
 pub const REPORT: &str = "coverage.json";
 /// How much of a line's text a gap keeps.
 pub const DETAIL_LIMIT: usize = 100;
