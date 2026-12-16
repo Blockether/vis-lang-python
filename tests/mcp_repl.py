@@ -30,7 +30,9 @@ def session(client):
     def run(code):
         result = call("tools/call", name="py3", arguments={"code": code})
         assert not result.get("isError"), result
-        print(result["content"][0]["text"])
+        text = result["content"][0]["text"]
+        print(text)
+        return text
 
     call(
         "initialize",
@@ -41,6 +43,43 @@ def session(client):
     send(method="notifications/initialized")
     assert any(t["name"] == "py3" for t in call("tools/list")["tools"])
     return run
+
+
+def selection(directory, db):
+    with client_at(directory, db) as client:
+        run = session(client)
+        run(r"""from pathlib import Path
+source = Path('refresh_sample.py')
+source.write_text('def answer(): return 1\n')
+r = await py.run_tests(affected=True, coverage=True)
+assert r['passed'] == 1 and r['is_passed'] and 'test_chain.py' in r['text'], r
+assert (await py.read_coverage(report=r['coverage']['report']))['files']
+Path('test_other.py').write_text('def test_other(): assert __import__("refresh_sample").answer() == 1')
+r = await py.run_tests(affected=True)
+assert r['passed'] == 2 and 'full project discovery' in r['text'], r
+print('transitive affected selection and dynamic fallback')""")
+        run(r"""aba = Path('test_aba.py')
+aba.write_text('''from pathlib import Path
+import time
+
+def test_aba():
+    p = Path("refresh_sample.py")
+    original = p.read_bytes()
+    try:
+        p.write_bytes(b"transient = True")
+        time.sleep(1)
+        assert p.read_bytes() != original
+    finally:
+        p.write_bytes(original)
+''')
+before = await py.affected()
+r = await py.run_tests(paths=[str(aba)])
+assert r['passed'] == 1 and not r['is_passed'] and 'changed during' in r['text'], r
+changes = await py.watch_changes(since=before['revision'], wait_ms=500)
+assert changes['complete'] and 'refresh_sample.py' in changes['paths'], changes
+assert changes['sequence'] > before['sequence'] and changes['revision'] != before['revision'], changes
+aba.unlink()
+print('ABA detected by pytest and change watcher')""")
 
 
 def probe(client, peer, project):
@@ -115,10 +154,12 @@ assert r['failed'] == 1 and not r['is_passed'] and r['failures'], r
 sample.write_text('def test_sample(): assert True')
 r = await py.run_tests(paths=[str(sample)], coverage=True)
 assert r['is_passed'] and r['passed'] == 1 and r['coverage'], (r['is_passed'], r['output'])
-report = Path(r['coverage']['report'])
-assert report.is_file() and not Path('coverage.json').exists(), (str(report), report.is_file())
+report = r['coverage']['report']
+assert 'py.read_coverage' in r['text'] and not Path('coverage.json').exists(), r
+raw = await py.read_coverage(report=report)
+assert raw['files'], raw
 again = await py.run_tests(paths=[str(sample)], coverage=True)
-assert again['coverage']['report'] != str(report) and report.is_file(), again
+assert again['coverage']['report'] != report and (await py.read_coverage(report=report)) == raw, again
 assert not (await py.run_tests(paths=['missing.py']))['is_passed']
 assert not (await py.run_tests(keyword='no_such_test'))['is_passed']
 plugin = Path('conftest.py')
@@ -135,10 +176,19 @@ Path('changed.py').unlink()
 other = Path('test_other.py')
 other.write_text('def test_other(): assert False')
 r = await py.run_tests(affected=True)
-assert r['passed'] == 1 and r['failed'] == 1 and 'load dependencies dynamically' in r['text'], r
+assert r['passed'] == 1 and r['failed'] == 1 and 'full project discovery' in r['text'], r
 other.unlink()
 sample.unlink()
 print('pytest failure, pass, coverage and affected fallback')""")
+    handle = run("print(report)").strip()
+    assert len(handle) == 16 and handle.isalnum(), handle
+    run_peer(f"""for invalid in [{handle!r}, '../pyproject.toml']:
+    try:
+        await py.read_coverage(report=invalid)
+    except Exception as exc:
+        assert 'Unknown or expired' in str(exc), exc
+    else:
+        raise AssertionError('foreign or arbitrary report was readable')""")
     reports = Path(os.environ["VIS_HOME"]) / "extension-state"
     previous = set(reports.rglob("syntax-*.txt"))
     run("""from pathlib import Path
@@ -163,7 +213,7 @@ refresh_sample.write_text('def answer(): return 1\\n')
 untracked = Path('untracked.txt')
 untracked.touch()
 snapshot = await py.affected()
-assert snapshot['complete'] and snapshot['revision'], snapshot
+assert isinstance(snapshot['sequence'], int) and snapshot['complete'] and snapshot['revision'], snapshot
 assert {'refresh_sample.py', 'old_name.txt', 'new_name.txt', 'untracked.txt'} <= set(snapshot['paths']), snapshot
 await py.repl_eval('import refresh_sample')""")
     run_peer("""assert (await py.repl_eval('import refresh_sample\\nrefresh_sample.answer()'))['value'] == '1'
@@ -174,9 +224,11 @@ refreshed = await py.repl_refresh()
 assert not refreshed.get('error') and 'Reloaded refresh_sample' in refreshed['output'], refreshed
 assert (await py.repl_eval('(kept, refresh_sample.answer())'))['value'] == '(40, 2)'
 """)
-    run_peer("""assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '1'
+    run_peer("""stale = await py.repl_eval('refresh_sample.answer()')
+assert stale['value'] == '1' and 'refresh_sample.py' in stale['output'], stale
 assert not (await py.repl_refresh()).get('error')
-assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '2'
+fresh = await py.repl_eval('refresh_sample.answer()')
+assert fresh['value'] == '2' and 'refresh_sample.py' not in fresh.get('output', ''), fresh
 assert 'kept' in (await py.repl_eval('kept'))['error']""")
     run("""unchanged = await py.repl_refresh()
 assert not unchanged.get('error') and 'Reloaded' not in unchanged['output'], unchanged""")
@@ -269,7 +321,7 @@ if __name__ == "__main__":
         git("init", "-q")
         git("add", "--", "pyproject.toml", "old_name.txt", "refresh_sample.py")
         git("-c", "user.name=Vis Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture")
-        git("mv", "old_name.txt", "new_name.txt")
+
         name = "ruff.exe" if os.name == "nt" else "ruff"
         dest = Path(directory) / ".venv" / ("Scripts" if os.name == "nt" else "bin")
         env = Path(directory) / ".venv"
@@ -283,5 +335,19 @@ if __name__ == "__main__":
         if not executable:
             raise SystemExit("Install ruff on PATH for the parity checks.")
         shutil.copy2(executable, dest / name)
+        fixtures = {
+            "bridge.py": "from refresh_sample import answer\n",
+            "test_chain.py": "from bridge import answer\ndef test_answer(): assert answer() == 1\n",
+            "test_other.py": "def test_other(): assert False\n",
+        }
+        for path, code in fixtures.items():
+            (root / path).write_text(code)
+        git("add", "--", *fixtures)
+        git("-c", "user.name=Vis Test", "-c", "user.email=test@example.com", "commit", "-qm", "selection")
+        selection(directory, db)
+        git("restore", "refresh_sample.py")
+        for path in fixtures:
+            (root / path).unlink()
+        git("mv", "old_name.txt", "new_name.txt")
         with client_at(directory, db) as client, client_at(directory, db) as peer:
             probe(client, peer, root)

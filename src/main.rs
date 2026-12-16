@@ -8,8 +8,8 @@ use vis_extension::Extension;
 use vis_lang_python::{
     hooks, prompt,
     tools::{
-        AffectedTool, CheckTool, FormatTool, ReplEvalTool, ReplRefreshTool, ReplStartTool,
-        ReplStatusTool, ReplStopTool, RunTestsTool,
+        AffectedTool, CheckTool, FormatTool, ReadCoverageTool, ReplEvalTool, ReplRefreshTool,
+        ReplStartTool, ReplStatusTool, ReplStopTool, RunTestsTool, WatchTool,
     },
 };
 
@@ -58,7 +58,9 @@ fn extension() -> Extension {
         .tool(FormatTool)
         .tool(CheckTool)
         .tool(RunTestsTool)
+        .tool(ReadCoverageTool)
         .tool(AffectedTool)
+        .tool(WatchTool)
         .tool(ReplRefreshTool)
         .tool(ReplStartTool)
         .tool(ReplStatusTool)

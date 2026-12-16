@@ -247,7 +247,7 @@ impl Session {
     async fn talk(
         &mut self,
         cx: &CallContext,
-        request: Value,
+        request: &Value,
         limit: Duration,
     ) -> Result<Option<Value>, Error> {
         let wanted = request
@@ -257,7 +257,7 @@ impl Session {
             .to_owned();
         let mut attached = attach(&mut self.handle, cx)?;
         let task = attached.task.as_mut().unwrap();
-        let line = serde_json::to_string(&request).unwrap_or_default();
+        let line = serde_json::to_string(request).unwrap_or_default();
         if let Err(error) = task.send(format!("{line}\n"), false).await {
             // Refresh the cached state when stdin has closed since the last call.
             let _ = task.wait(Some(Duration::from_millis(5))).await;
@@ -475,7 +475,7 @@ async fn await_startup(cx: &CallContext, session: &mut Session) -> Result<(), Er
     let deadline = Instant::now() + STARTUP_LIMIT;
     loop {
         let wanted = session.next_id();
-        match session.talk(cx, ping(&wanted), quiet).await {
+        match session.talk(cx, &ping(&wanted), quiet).await {
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
             Err(error) => return Err(error),
@@ -531,7 +531,7 @@ async fn probe(cx: &CallContext, session: &mut Session) -> Result<ReplSession, E
         }
     } else {
         let wanted = session.next_id();
-        match session.talk(cx, ping(&wanted), STATUS_LIMIT).await {
+        match session.talk(cx, &ping(&wanted), STATUS_LIMIT).await {
             Ok(Some(_)) => {
                 session.stuck = false;
                 ("ready", "running")
@@ -631,7 +631,8 @@ async fn run_request(
     }
     // Take the baseline under the lease, before the first user import. An
     // ordinary eval must never acknowledge changes to already loaded code.
-    if matches!(session.changes, Changes::New) {
+    let first = matches!(session.changes, Changes::New);
+    if first {
         session.changes = match vis_lang::affected(cx).await {
             Ok(snapshot) if snapshot.complete => Changes::Since {
                 revision: snapshot.revision,
@@ -641,7 +642,8 @@ async fn run_request(
         };
     }
     let mut next = None;
-    if request["op"] == "refresh" {
+    let refresh = request["op"] == "refresh";
+    if refresh || !first {
         let mut paths = Vec::new();
         if let Changes::Since { revision, pending } = &session.changes
             && let Ok(snapshot) = vis_lang::affected_since(cx, revision).await
@@ -651,12 +653,17 @@ async fn run_request(
             paths.extend_from_slice(pending);
             next = Some(snapshot.revision);
         }
-        if next.is_none() && request["modules"] == json!([]) {
+        if refresh && next.is_none() && request["modules"] == json!([]) {
             return Err(errors::failed(
-                "The change history is incomplete; pass loaded module names in dependency order. The REPL was not changed.",
+                "Change history is incomplete. No modules were reloaded.",
             ));
         }
-        request["paths"] = json!(paths);
+        if refresh {
+            request["paths"] = json!(paths);
+        } else {
+            request["paths"] = json!(next.take().map(|_| paths));
+            request["root"] = json!(cx.session_root().await?);
+        }
     }
     // If the caller is cancelled, the interpreter can still be evaluating.
     session.stuck = true;
@@ -668,7 +675,7 @@ async fn run_request(
     request["id"] = json!(session.next_id());
     let began = Instant::now();
     let limit = Duration::from_millis(timeout_ms.max(1));
-    let mut answer = session.talk(cx, request, limit).await;
+    let mut answer = session.talk(cx, &request, limit).await;
     // Only the compile step sets syntax. A runtime SyntaxError must never replay code.
     let mut accepted = None;
     if let Ok(Some(original)) = &answer
@@ -676,9 +683,11 @@ async fn run_request(
     {
         let proposal = crate::repair::repair(code);
         if proposal.changed && proposal.clean && !proposal.fixes.is_empty() {
-            let retry = json!({"code": proposal.source, "id": session.next_id()});
+            let mut retry = request;
+            retry["code"] = json!(proposal.source);
+            retry["id"] = json!(session.next_id());
             if let Some(left) = limit.checked_sub(began.elapsed()) {
-                match session.talk(cx, retry, left).await {
+                match session.talk(cx, &retry, left).await {
                     Ok(Some(reply)) if reply.get("syntax").is_some_and(Value::is_object) => (),
                     result => {
                         accepted = Some(proposal);
@@ -696,7 +705,7 @@ async fn run_request(
             let pong = if stopped {
                 let id = session.next_id();
                 session
-                    .talk(cx, ping(&id), INTERRUPT_GRACE)
+                    .talk(cx, &ping(&id), INTERRUPT_GRACE)
                     .await
                     .ok()
                     .flatten()
@@ -929,6 +938,11 @@ mod tests {
         );
         let refresh = |id, modules: &[&str]| json!({"id": id, "op": "refresh", "root": place, "paths": ["sample.py"], "modules": modules});
         std::fs::write(&source, "def value(): return 2\n").unwrap();
+        let stale = ask(
+            json!({"id":"stale", "code":"sample.value()", "root":place, "paths":["sample.py"]}),
+        );
+        assert_eq!(stale["value"], "1");
+        assert!(stale["out"].as_str().unwrap().contains("sample.py"));
         let refreshed = ask(refresh("fresh", &[]));
         assert_eq!(refreshed["ok"], true, "{refreshed}");
         assert_eq!(

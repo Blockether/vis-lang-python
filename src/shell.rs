@@ -6,7 +6,7 @@ use std::{
 };
 use vis_extension::{CallContext, Error};
 
-/// Scratch shared by session code and the extension, unlike worker temp files.
+/// Session scratch for the extension and its own child processes.
 pub(crate) async fn session_scratch(cx: &CallContext) -> Result<PathBuf, Error> {
     let env: BTreeMap<String, String> = cx.host_call("hook-env", ()).await?;
     env.get("VIS_SESSION_TMPDIR")

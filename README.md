@@ -25,18 +25,27 @@ Results keep their fields and provide a printable `text` summary.
 
 `py.affected()` reports the gateway's dirty paths relative to the session root,
 including untracked files, deletions and both sides of renames. It returns a
-revision and a `complete` flag. `py.run_tests(affected=True)` uses full project
-discovery: Python imports and pytest plugins can load dependencies dynamically.
+revision, sequence and `complete` flag. `py.watch_changes(since=revision,
+wait_ms=1000)` waits for changes since a snapshot. A timeout keeps the revision.
+
+`py.run_tests(affected=True)` follows imports through simple local modules to
+pytest files in the root or `tests/`. The summary lists selected files or says
+why pytest used full discovery, for example dynamic imports, plugins, packages,
+configuration changes, deleted files or no matching tests.
 Do not combine `affected=True` with paths or a keyword filter. Empty discovery,
 a nonzero pytest exit or changes detected during a run make `is_passed` false.
 Without a complete snapshot, regular runs report pytest's result as unverified;
-`affected=True` cannot pass. Coverage reports are private to each run. Read
-`coverage.report` for the JSON path in session scratch.
+`affected=True` cannot pass. For the original JSON, call
+`await py.read_coverage(report=result["coverage"]["report"])`. The handle is
+private to the session and its worker. The worker keeps up to 16 reports,
+32 MiB total. A larger report returns a summary without a handle.
 
 The first Vis block that uses a Python work tool warms the REPL in a recognized
 Python project. Elsewhere, call `py.repl_start()` first. `(await py.repl_status())["state"]`
 reports `warming`, `ready`, `busy` or `stopped`.
-Each project keeps its own globals between calls. `py.repl_refresh()` reloads
+Each project keeps its own globals between calls. Before evaluation the REPL
+checks which loaded module paths changed. It reports matches in `output` and
+leaves the modules and change history alone. `py.repl_refresh()` reloads
 one loaded source module changed since the first eval or last successful
 refresh, including edits committed or restored by Git. To refresh
 several modules or paths not in the snapshot, pass loaded module names in

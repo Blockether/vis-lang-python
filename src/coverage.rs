@@ -4,12 +4,73 @@
 //! lines and the branches that never ran. Test modules are left out, and files
 //! come back least covered first.
 
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    collections::VecDeque,
+    hash::{BuildHasher, RandomState},
+    path::{Path, PathBuf},
+};
+use vis_extension::{CallContext, Error};
 
 use serde_json::Value;
 use vis_lang::{CoverageGap, CoverageResult, FileCoverage};
 
-/// The report the run writes in session scratch.
+// Only the extension can read its scratch. Keep the original JSON in this worker,
+// never accept a path from another tool or expose one to the session.
+const LIMIT: usize = 32 * 1024 * 1024;
+struct Report {
+    owner: String,
+    handle: String,
+    json: String,
+}
+
+thread_local! {
+    static REPORTS: RefCell<VecDeque<Report>> = const { RefCell::new(VecDeque::new()) };
+}
+
+async fn owner(cx: &CallContext) -> Result<String, Error> {
+    let caller: Value = cx.host_call("caller", ()).await?;
+    caller["session_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| crate::errors::failed("No coverage session"))
+}
+
+pub(crate) async fn save(cx: &CallContext, json: String) -> Result<String, Error> {
+    if json.len() > LIMIT {
+        return Ok(String::new());
+    }
+    let owner = owner(cx).await?;
+    let handle = format!("{:016x}", RandomState::new().hash_one(&owner));
+    REPORTS.with_borrow_mut(|reports| {
+        let mut size = json.len() + reports.iter().map(|r| r.json.len()).sum::<usize>();
+        while reports.len() >= 16 || size > LIMIT {
+            size -= reports.pop_front().unwrap().json.len();
+        }
+        reports.push_back(Report {
+            owner,
+            handle: handle.clone(),
+            json,
+        });
+    });
+    Ok(handle)
+}
+
+pub(crate) async fn read(cx: &CallContext, handle: &str) -> Result<Value, Error> {
+    let owner = owner(cx).await?;
+    REPORTS.with_borrow(|reports| {
+        reports
+            .iter()
+            .find(|r| r.owner == owner && r.handle == handle)
+            .and_then(|r| serde_json::from_str(&r.json).ok())
+            .ok_or_else(|| {
+                crate::errors::failed("Unknown or expired coverage report in this session")
+            })
+    })
+}
+
+/// The temporary report inside a single run.
 pub const REPORT: &str = "coverage.json";
 /// How much of a line's text a gap keeps.
 pub const DETAIL_LIMIT: usize = 100;

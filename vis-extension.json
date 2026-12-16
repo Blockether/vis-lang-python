@@ -94,7 +94,7 @@
       ],
       "type": "string"
     },
-    "sdk_8_0": {
+    "sdk_9_0": {
       "description": "A place that never ran.",
       "properties": {
         "detail": {
@@ -126,7 +126,7 @@
       ],
       "type": "object"
     },
-    "sdk_8_1": {
+    "sdk_9_1": {
       "description": "Coverage of one test run.",
       "properties": {
         "branches_covered": {
@@ -149,7 +149,7 @@
         "files": {
           "description": "Measured files, least covered first.",
           "items": {
-            "$ref": "#/$defs/sdk_8_2"
+            "$ref": "#/$defs/sdk_9_2"
           },
           "type": "array"
         },
@@ -183,7 +183,7 @@
       ],
       "type": "object"
     },
-    "sdk_8_2": {
+    "sdk_9_2": {
       "description": "How much of one source file the tests ran, and where they did not.",
       "properties": {
         "branches_covered": {
@@ -208,7 +208,7 @@
           "default": [],
           "description": "Places that never ran, in line order.",
           "items": {
-            "$ref": "#/$defs/sdk_8_0"
+            "$ref": "#/$defs/sdk_9_0"
           },
           "type": "array"
         },
@@ -232,12 +232,12 @@
       ],
       "type": "object"
     },
-    "sdk_8_3": {
+    "sdk_9_3": {
       "description": "One failing test.",
       "properties": {
         "also": {
           "items": {
-            "$ref": "#/$defs/sdk_8_4"
+            "$ref": "#/$defs/sdk_9_4"
           },
           "type": "array"
         },
@@ -276,7 +276,7 @@
       ],
       "type": "object"
     },
-    "sdk_8_4": {
+    "sdk_9_4": {
       "properties": {
         "line": {
           "format": "uint32",
@@ -333,10 +333,16 @@
               },
               "revision": {
                 "type": "string"
+              },
+              "sequence": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
               }
             },
             "required": [
               "revision",
+              "sequence",
               "paths",
               "complete"
             ],
@@ -577,10 +583,31 @@
         },
         {
           "activity": {
+            "label": "Read Python coverage",
+            "presenter": "generic"
+          },
+          "doc": "Read a coverage.py JSON report from this session's worker. It retains up to 16 reports, 32 MiB total.",
+          "id": "read_coverage",
+          "parameters": [
+            {
+              "doc": "Opaque coverage.report from this session.",
+              "name": "report",
+              "required": true,
+              "type": "string"
+            }
+          ],
+          "result": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "tag": "observation"
+        },
+        {
+          "activity": {
             "label": "Evaluate in Python REPL",
             "presenter": "repl"
           },
-          "doc": "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Start the REPL first.",
+          "doc": "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Output includes loaded modules whose paths changed before evaluation. Start the REPL first.",
           "id": "repl_eval",
           "parameters": [
             {
@@ -970,7 +997,7 @@
             "label": "Run Python tests",
             "presenter": "tests"
           },
-          "doc": "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes a private JSON report in session scratch. Empty discovery, nonzero exit and detected changes during the run do not pass. With affected=true, use the gateway snapshot and fall back to full project discovery: Python imports and pytest plugins can load dependencies dynamically.",
+          "doc": "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. Read the original JSON with py.read_coverage(report=result['coverage']['report']). Empty discovery, nonzero exit and detected changes during the run do not pass. With affected=true, follow local Python imports back to tests. The summary reports full project discovery when dependencies are uncertain.",
           "id": "run_tests",
           "parameters": [
             {
@@ -1038,7 +1065,7 @@
               "coverage": {
                 "anyOf": [
                   {
-                    "$ref": "#/$defs/sdk_8_1"
+                    "$ref": "#/$defs/sdk_9_1"
                   },
                   {
                     "type": "null"
@@ -1061,7 +1088,7 @@
               },
               "failures": {
                 "items": {
-                  "$ref": "#/$defs/sdk_8_3"
+                  "$ref": "#/$defs/sdk_9_3"
                 },
                 "type": "array"
               },
@@ -1110,6 +1137,58 @@
             "type": "object"
           },
           "tag": "verification"
+        },
+        {
+          "activity": {
+            "label": "Wait for changed files",
+            "presenter": "generic"
+          },
+          "doc": "Wait for changed paths since a revision. On timeout the revision is unchanged. An incomplete history cannot narrow work.",
+          "id": "watch_changes",
+          "parameters": [
+            {
+              "doc": "Revision from a previous snapshot.",
+              "name": "since",
+              "required": true,
+              "type": "string"
+            },
+            {
+              "doc": "Maximum wait in milliseconds (up to 30000).",
+              "name": "wait_ms",
+              "required": true,
+              "type": "integer"
+            }
+          ],
+          "result": {
+            "description": "The wire shape from the gateway, with a schema for tool discovery.",
+            "properties": {
+              "complete": {
+                "type": "boolean"
+              },
+              "paths": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "revision": {
+                "type": "string"
+              },
+              "sequence": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revision",
+              "sequence",
+              "paths",
+              "complete"
+            ],
+            "type": "object"
+          },
+          "tag": "observation"
         }
       ],
       "namespace": "py"

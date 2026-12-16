@@ -15,6 +15,7 @@ pub mod repair;
 pub mod repl;
 pub mod ruff;
 pub mod scanner;
+mod selection;
 pub mod shell;
 pub mod syntax;
 pub mod tools;

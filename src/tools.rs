@@ -21,13 +21,13 @@ use crate::{errors, project, pytest, repl, ruff};
 /// Method descriptions included in the manifest.
 const FORMAT_DOC: &str = "Format Python with Ruff from the project or PATH.\n\nPass explicit paths to write files, or use dry=true to preview changes. Pass source instead of paths to format text in memory, even when it is empty.";
 const CHECK_DOC: &str = "Check Python with Ruff and an installed project type checker.\n\nFindings keep ruff's own rule codes. Syntax errors and undefined names are reported as errors, and every other rule as a warning. With source, that text is linted under the project's settings, and its findings are reported against `<stdin>`. Source is not type-checked; use paths to check types. This tool does not write fixes.";
-const TEST_DOC: &str = "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. The run writes a private JSON report in session scratch. Empty discovery, nonzero exit and detected changes during the run do not pass. With affected=true, use the gateway snapshot and fall back to full project discovery: Python imports and pytest plugins can load dependencies dynamically.";
+const TEST_DOC: &str = "Run pytest under the project's interpreter or system Python 3.12 or newer.\n\nCounts and failures come from the JUnit report pytest writes. With coverage, pytest runs under the project's coverage.py with branches. The result's coverage gives each file's covered lines and branches, and its gaps: the lines and branches that never ran. Read the original JSON with py.read_coverage(report=result['coverage']['report']). Empty discovery, nonzero exit and detected changes during the run do not pass. With affected=true, follow local Python imports back to tests. The summary reports full project discovery when dependencies are uncertain.";
 const AFFECTED_DOC: &str = "Report the gateway's snapshot of changes against HEAD, including untracked files, deletions and both sides of renames. Paths are relative to the session root. An incomplete snapshot must not be used to narrow work.";
 const REFRESH_DOC: &str = "Reload Python source modules in the live interpreter without restarting it. With no modules, find a single loaded module changed since the first eval or last successful refresh. Pass modules in dependency order to reload several explicitly. Existing imports made with `from ... import ...` and existing instances can still point to old code. Refresh never discards REPL globals or restarts the interpreter.";
 const START_DOC: &str = "Start a persistent interpreter for this directory, or keep the live one.\n\nIts globals live between calls. A live REPL is never replaced, because its globals are the work.\n\nWith sync_dependencies enabled, uv or Poetry installs dependencies when project files change. An upgrade installs the newest versions those files allow: a pinned version stays. A live REPL refuses upgrade; stop it first.";
 const STATUS_DOC: &str = "Whether this directory has a live interpreter, and what launched it.";
 const STOP_DOC: &str = "Stop this directory's interpreter and discard its globals. Confirm before using this to restart a live REPL. Safe when none is running.";
-const EVAL_DOC: &str = "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Start the REPL first.";
+const EVAL_DOC: &str = "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Output includes loaded modules whose paths changed before evaluation. Start the REPL first.";
 
 /// How long an eval waits for its answer by default.
 pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 30_000;
@@ -252,10 +252,47 @@ struct TestArgs {
     affected: bool,
 }
 
+#[derive(Deserialize, ExtensionArgs)]
+#[serde(deny_unknown_fields)]
+struct ReadCoverageArgs {
+    /// Opaque coverage.report from this session.
+    report: String,
+}
+
+/// Read the original coverage.py JSON without exposing the worker's filesystem.
+pub struct ReadCoverageTool;
+
+impl Tool for ReadCoverageTool {
+    fn id(&self) -> &'static str {
+        "read_coverage"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: ReadCoverageArgs = vis_extension::decode_args(given)?;
+            crate::coverage::read(cx, &args.report).await
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<ReadCoverageArgs, std::collections::BTreeMap<String, Value>>(
+            self.id(),
+            "Read a coverage.py JSON report from this session's worker. It retains up to 16 reports, 32 MiB total.",
+            json!({"label": "Read Python coverage", "presenter": "generic"}),
+            "observation",
+        )
+    }
+}
+
 /// The wire shape from the gateway, with a schema for tool discovery.
 #[derive(schemars::JsonSchema, serde::Serialize)]
 struct AffectedResult {
     revision: String,
+    sequence: u64,
     paths: Vec<String>,
     complete: bool,
 }
@@ -276,11 +313,7 @@ impl Tool for AffectedTool {
         Box::pin(async move {
             vis_extension::decode_args::<AffectedArgs>(given)?;
             let snapshot = vis_lang::affected(cx).await?;
-            vis_extension::encode_result(AffectedResult {
-                revision: snapshot.revision,
-                paths: snapshot.paths,
-                complete: snapshot.complete,
-            })
+            vis_extension::encode_result(snapshot)
         })
     }
 
@@ -297,6 +330,45 @@ impl Tool for AffectedTool {
 #[derive(Deserialize, ExtensionArgs)]
 #[serde(deny_unknown_fields)]
 struct AffectedArgs {}
+
+#[derive(Deserialize, ExtensionArgs)]
+#[serde(deny_unknown_fields)]
+struct WatchArgs {
+    /// Revision from a previous snapshot.
+    since: String,
+    /// Maximum wait in milliseconds (up to 30000).
+    wait_ms: u32,
+}
+
+/// Wait for a checkout change, without sharing REPL state.
+pub struct WatchTool;
+
+impl Tool for WatchTool {
+    fn id(&self) -> &'static str {
+        "watch_changes"
+    }
+
+    fn namespace(&self) -> Option<&'static str> {
+        Some("py")
+    }
+
+    fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
+        Box::pin(async move {
+            let args: WatchArgs = vis_extension::decode_args(given)?;
+            let snapshot = vis_lang::wait_for_changes(cx, &args.since, args.wait_ms).await?;
+            vis_extension::encode_result(snapshot)
+        })
+    }
+
+    fn declaration(&self) -> vis_extension::Result<Value> {
+        row::<WatchArgs, AffectedResult>(
+            self.id(),
+            "Wait for changed paths since a revision. On timeout the revision is unchanged. An incomplete history cannot narrow work.",
+            json!({"label": "Wait for changed files", "presenter": "generic"}),
+            "observation",
+        )
+    }
+}
 
 fn affected_test_scope(args: &TestArgs) -> Result<(), Error> {
     if args.affected && (!args.paths.0.is_empty() || !args.keyword.is_empty()) {
@@ -325,8 +397,23 @@ impl Tool for RunTestsTool {
             affected_test_scope(&args)?;
             let before = vis_lang::affected(cx).await.ok().filter(|s| s.complete);
             let workspace = workspace(cx).await?;
-            let paths = args.paths.0;
+            let mut paths = args.paths.0;
             let root = root_of(&workspace, &args.cwd, &paths);
+            let mut notes = Vec::new();
+            let selection;
+            if args.affected {
+                selection = match before.as_ref().filter(|_| root == workspace) {
+                    Some(snapshot) => match crate::selection::tests(cx, &root, &snapshot.paths).await {
+                        Ok(tests) => {
+                            paths = tests;
+                            format!("Affected selection: {}", paths.join(", "))
+                        }
+                        Err(reason) => format!("Affected selection: full project discovery ({reason})."),
+                    },
+                    None => "Affected selection: full project discovery (incomplete or different project snapshot).".to_owned(),
+                };
+                notes.push(selection.as_str());
+            }
             let options = pytest::Options {
                 paths: &paths,
                 root: &root,
@@ -334,10 +421,6 @@ impl Tool for RunTestsTool {
                 max_failures: args.max_failures,
             };
             let mut result = pytest::run(cx, &options, args.coverage).await?;
-            let mut notes = Vec::new();
-            if args.affected {
-                notes.push("Affected selection: full project discovery (Python imports and pytest plugins can load dependencies dynamically).");
-            }
             if let Some(before) = before.filter(|_| root.starts_with(&workspace)) {
                 match vis_lang::affected_since(cx, &before.revision).await {
                     Ok(after)
@@ -346,9 +429,7 @@ impl Tool for RunTestsTool {
                             && after.revision == before.revision => {}
                     Ok(after) if after.complete => {
                         result.is_passed = false;
-                        notes.push(
-                            "Stale result: files changed during the test run. Run pytest again.",
-                        );
+                        notes.push("Stale result: files changed during the test run.");
                     }
                     Ok(_) => {
                         result.is_passed = false;
@@ -367,8 +448,20 @@ impl Tool for RunTestsTool {
                     result.is_passed = false;
                 }
             }
+            let hint;
+            if let Some(coverage) = &result.coverage {
+                hint = if coverage.report.is_empty() {
+                    "Coverage JSON exceeds the 32 MiB worker limit.".to_owned()
+                } else {
+                    format!(
+                        "Coverage JSON: await py.read_coverage(report='{}')",
+                        coverage.report
+                    )
+                };
+                notes.push(&hint);
+            }
             if !result.is_passed && result.failed == 0 {
-                notes.push("Test run did not pass. Check pytest output and selection.");
+                notes.push("Test run did not pass.");
             }
             let mut shown = vis_lang::present(vis_extension::encode_result(result)?);
             if !notes.is_empty() {

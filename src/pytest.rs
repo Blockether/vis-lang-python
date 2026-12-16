@@ -170,12 +170,7 @@ pub async fn run(
     measured: bool,
 ) -> Result<TestResult, Error> {
     let python = interpreter::command(cx, options.root).await?;
-    let base = if measured {
-        shell::session_scratch(cx).await?
-    } else {
-        cx.temp_dir().await?
-    };
-    let workspace = workspace(base)?;
+    let workspace = workspace(cx.temp_dir().await?)?;
     let result = run_in(cx, &python, options, &workspace, measured).await;
     let _ = std::fs::remove_dir_all(&workspace);
     result
@@ -199,7 +194,7 @@ async fn run_in(
     if !measured {
         return Ok(result);
     }
-    let target = workspace.with_extension(coverage::REPORT);
+    let target = workspace.join(coverage::REPORT);
     let written = vis_lang::run(cx, coverage_argv(python, &target))
         .cwd(options.root)
         .timeout(RUN_TIMEOUT)
@@ -221,7 +216,8 @@ async fn run_in(
     let text = shell::read_text(&target)?;
     let data: serde_json::Value = serde_json::from_str(&text)
         .map_err(|_| errors::failed("coverage.py wrote a report that is not JSON"))?;
-    result.coverage = Some(coverage::of(&data, options.root, &target.to_string_lossy()));
+    let report = coverage::save(cx, text).await?;
+    result.coverage = Some(coverage::of(&data, options.root, &report));
     Ok(result)
 }
 
