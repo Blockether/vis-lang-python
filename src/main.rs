@@ -1,4 +1,4 @@
-//! The Python extension worker: seven tools and the two edit hooks.
+//! The Python extension worker: its tools and the two edit hooks.
 
 use std::path::Path;
 
@@ -8,8 +8,8 @@ use vis_extension::Extension;
 use vis_lang_python::{
     hooks, prompt,
     tools::{
-        CheckTool, FormatTool, ReplEvalTool, ReplStartTool, ReplStatusTool, ReplStopTool,
-        RunTestsTool,
+        AffectedTool, CheckTool, FormatTool, ReplEvalTool, ReplRefreshTool, ReplStartTool,
+        ReplStatusTool, ReplStopTool, RunTestsTool,
     },
 };
 
@@ -58,6 +58,8 @@ fn extension() -> Extension {
         .tool(FormatTool)
         .tool(CheckTool)
         .tool(RunTestsTool)
+        .tool(AffectedTool)
+        .tool(ReplRefreshTool)
         .tool(ReplStartTool)
         .tool(ReplStatusTool)
         .tool(ReplStopTool)

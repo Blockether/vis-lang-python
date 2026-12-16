@@ -4,11 +4,13 @@
 pub const PROMPT: &str = "Python tools, not shell (signatures: doc(name)):
 - Format -> py.format (paths write by default; dry=True previews; source stays in memory)
 - Lint and check types -> py.check
-- Test without REPL -> py.run_tests (coverage=True: gaps per file)
+- Test without REPL -> py.run_tests (coverage=True: gaps per file; affected=True: full discovery when dependencies are uncertain)
+- Find changed paths and revision -> py.affected()
 - Start with project dependencies -> py.repl_start (install failures in detail)
 - Find a live REPL -> py.repl_status (it persists between calls)
 - Evaluate with project packages -> py.repl_eval (not sandbox Python); call py.repl_start if stopped
-- End REPL -> py.repl_stop";
+- Refresh loaded source in place -> py.repl_refresh; existing imports and instances may need rebinding
+- End REPL -> py.repl_stop; confirm before discarding globals";
 
 use vis_extension::{CallContext, PromptFacts};
 

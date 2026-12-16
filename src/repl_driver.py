@@ -8,8 +8,11 @@ nothing, and its stdout goes to the log on stderr.
 import _thread
 import ast
 import contextlib
+import importlib
+import importlib.machinery
 import io
 import json
+import linecache
 import os
 import pprint
 import queue
@@ -18,6 +21,8 @@ import sys
 import threading
 import time
 import traceback
+import types
+from pathlib import Path
 
 _G = {"__name__": "__vis_repl__"}
 
@@ -106,21 +111,80 @@ def _syntax_error(ex):
     }
 
 
-def _run(code):
+def _refresh(req):
+    root = Path(req["root"]).resolve()
+    names = req["modules"]
+    if not names:
+        changed = {(root / path).resolve() for path in req["paths"]}
+        for name, module in tuple(sys.modules.items()):
+            if not isinstance(module, types.ModuleType):
+                continue
+            origin = vars(module).get("__file__")
+            if isinstance(origin, str) and Path(origin).resolve() in changed:
+                names.append(name)
+        if len(names) > 1:
+            raise ValueError(
+                f"Several loaded modules match the changes: {', '.join(names)}. "
+                "Pass modules in dependency order. No modules were reloaded."
+            )
+
+    # Compile all requested source before executing any of it. Read source
+    # bytes directly: timestamp-based bytecode may still look fresh after an edit.
+    prepared = []
+    for name in dict.fromkeys(names):
+        module = sys.modules.get(name)
+        if not isinstance(module, types.ModuleType):
+            raise TypeError(f"{name} is not loaded in this REPL.")
+        spec = vars(module).get("__spec__")
+        loader = getattr(spec, "loader", None)
+        if type(loader) is not importlib.machinery.SourceFileLoader:
+            raise ValueError(f"{name} is not a plain Python source module.")
+        path = Path(loader.path).resolve()
+        if not path.is_relative_to(root):
+            raise ValueError(f"{name} is outside the session root.")
+        if not path.is_file():
+            raise ValueError(
+                f"Source for {name} is missing. Refresh cannot unload modules. "
+                "Restart only after confirming that REPL globals can be lost."
+            )
+        prepared.append((name, module, compile(path.read_bytes(), str(path), "exec")))
+
+    importlib.invalidate_caches()
+    linecache.clearcache()
+    for name, module, code in prepared:
+        namespace = vars(module)
+        saved = namespace.copy()
+        try:
+            exec(code, namespace)  # noqa: S102 - the user asked to reload this source
+        except BaseException:
+            # Restore names, not side effects. Earlier successful reloads stay.
+            namespace.clear()
+            namespace.update(saved)
+            raise
+        print(f"Reloaded {name}.")
+    if not prepared:
+        print("No loaded modules match the gateway snapshot.")
+    print("Existing imports and instances can still refer to old code; rebind them as needed.")
+
+
+def _run(code, refresh=None):
     out, err = _Capture(), _Capture()
     value, ok, exc, syntax = None, True, "", None
     _busy[0] = True
     try:
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                prefix, last = _compile(code)
-            except SyntaxError as ex:
-                syntax = _syntax_error(ex)
-                raise
-            if prefix is not None:
-                exec(prefix, _G)  # noqa: S102 - the REPL executes in the project interpreter
-            if last is not None:
-                value = eval(last, _G)
+            if refresh is not None:
+                _refresh(refresh)
+            else:
+                try:
+                    prefix, last = _compile(code)
+                except SyntaxError as ex:
+                    syntax = _syntax_error(ex)
+                    raise
+                if prefix is not None:
+                    exec(prefix, _G)  # noqa: S102 - the REPL executes in the project interpreter
+                if last is not None:
+                    value = eval(last, _G)
     except BaseException as ex:  # noqa: BLE001 - report user errors, including SystemExit
         ok = False
         if syntax is None:
@@ -165,11 +229,12 @@ def _serve(line):
     except (ValueError, RecursionError):
         _answer({"ok": False, "exc": "bad request"})
         return
-    res = (
-        {"ok": True, "pong": True}
-        if req.get("op") == "ping"
-        else _run(req.get("code", ""))
-    )
+    if req.get("op") == "ping":
+        res = {"ok": True, "pong": True}
+    elif req.get("op") == "refresh":
+        res = _run("", refresh=req)
+    else:
+        res = _run(req.get("code", ""))
     if "id" in req:
         res["id"] = req["id"]
     _answer(res)

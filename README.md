@@ -23,10 +23,25 @@ without writing, or pass `source` instead of `paths` to format text in memory.
 `py.check` runs Ruff and one installed project type checker without applying fixes.
 Results keep their fields and provide a printable `text` summary.
 
+`py.affected()` reports the gateway's dirty paths relative to the session root,
+including untracked files, deletions and both sides of renames. It returns a
+revision and a `complete` flag. `py.run_tests(affected=True)` uses full project
+discovery: Python imports and pytest plugins can load dependencies dynamically.
+Do not combine `affected=True` with paths or a keyword filter.
+
 The first Vis block that uses a Python work tool warms the REPL in a recognized
 Python project. Elsewhere, call `py.repl_start()` first. `(await py.repl_status())["state"]`
 reports `warming`, `ready`, `busy` or `stopped`.
-Each project keeps its own globals between calls. Edit hooks
+Each project keeps its own globals between calls. `py.repl_refresh()` reloads
+one loaded source module that matches the current gateway snapshot. To refresh
+several modules or paths not in the snapshot, pass loaded module names in
+dependency order, such as `py.repl_refresh(modules=["pkg.model", "pkg.app"])`.
+Existing `from` imports and instances can still point to old code. Refresh runs
+module code again, so its side effects are not undone. If you need a clean
+interpreter, confirm the loss of globals before calling `py.repl_stop()`
+and `py.repl_start()`; refresh never restarts it.
+
+Edit hooks
 check changed files, apply structural repairs only after a successful parse,
 and report remaining syntax errors.
 

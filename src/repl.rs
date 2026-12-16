@@ -567,7 +567,48 @@ pub async fn eval(
     timeout_ms: u64,
 ) -> Result<ReplResult, Error> {
     let dir = directory(cx, cwd).await?;
-    let mut lease = Lease::take(&dir, "busy").map_err(|_| errors::failed(BUSY))?;
+    run_request(cx, &dir, code, json!({"code": code}), timeout_ms).await
+}
+
+/// Reload loaded Python source modules without replacing the interpreter.
+///
+/// # Errors
+/// No interpreter runs, the gateway snapshot is incomplete or unavailable
+/// for automatic discovery, or the host refused a step.
+pub async fn refresh(
+    cx: &CallContext,
+    cwd: &str,
+    modules: &[String],
+    timeout_ms: u64,
+) -> Result<ReplResult, Error> {
+    let dir = directory(cx, cwd).await?;
+    let root = cx
+        .session_root()
+        .await?
+        .ok_or_else(|| errors::failed("the session has no working directory"))?;
+    let paths = if modules.is_empty() {
+        let snapshot = vis_lang::affected(cx).await?;
+        if !snapshot.complete {
+            return Err(errors::failed(
+                "The change snapshot is incomplete; pass loaded module names in dependency order. The REPL was not changed.",
+            ));
+        }
+        snapshot.paths
+    } else {
+        Vec::new()
+    };
+    let request = json!({"op": "refresh", "root": root, "paths": paths, "modules": modules});
+    run_request(cx, &dir, "", request, timeout_ms).await
+}
+
+async fn run_request(
+    cx: &CallContext,
+    dir: &Path,
+    code: &str,
+    mut request: Value,
+    timeout_ms: u64,
+) -> Result<ReplResult, Error> {
+    let mut lease = Lease::take(dir, "busy").map_err(|_| errors::failed(BUSY))?;
     let session = lease.session.as_mut().ok_or_else(gone)?;
     if !session.is_alive(cx) {
         return Err(gone());
@@ -586,8 +627,12 @@ pub async fn eval(
     }
     // If the caller is cancelled, the interpreter can still be evaluating.
     session.stuck = true;
-    let wanted = session.next_id();
-    let request = json!({"code": code, "id": wanted.clone()});
+    let label = if request["op"] == "refresh" {
+        "refresh"
+    } else {
+        "eval"
+    };
+    request["id"] = json!(session.next_id());
     let began = Instant::now();
     let limit = Duration::from_millis(timeout_ms.max(1));
     let mut answer = session.talk(cx, request, limit).await;
@@ -613,7 +658,7 @@ pub async fn eval(
     let answer = match answer {
         Ok(Some(answer)) => answer,
         Ok(None) => {
-            let said = format!("Python eval timed out after {timeout_ms}ms");
+            let said = format!("Python {label} timed out after {timeout_ms}ms");
             let stopped = session.interrupt(cx).await;
             let pong = if stopped {
                 let id = session.next_id();
@@ -763,6 +808,7 @@ mod tests {
         let driver = place.join("driver.py");
         std::fs::write(&driver, DRIVER).unwrap();
         let mut child = Command::new(python)
+            .current_dir(&place)
             .args(["-c", LOADER])
             .env("VIS_LANG_RENDEZVOUS", &place)
             .env("VIS_LANG_IDLE_S", "60")
@@ -832,6 +878,47 @@ mod tests {
             "42",
         )}));
         assert_eq!(retry["value"], "42");
+        let source = place.join("sample.py");
+        std::fs::write(&source, "def value(): return 1\n").unwrap();
+        assert_eq!(
+            ask(
+                json!({"id": "load", "code": "import sample\nfrom sample import value\nsample.value()"})
+            )["value"],
+            "1"
+        );
+        let refresh = |id, modules: &[&str]| json!({"id": id, "op": "refresh", "root": place, "paths": ["sample.py"], "modules": modules});
+        std::fs::write(&source, "def value(): return 2\n").unwrap();
+        let refreshed = ask(refresh("fresh", &[]));
+        assert_eq!(refreshed["ok"], true, "{refreshed}");
+        assert_eq!(
+            ask(json!({"id": "bindings", "code": "(x, sample.value(), value())"}))["value"],
+            "(41, 2, 1)"
+        );
+        std::fs::write(
+            &source,
+            "def value(): return 3\nraise RuntimeError('reload')\n",
+        )
+        .unwrap();
+        let failure = ask(refresh("failed", &["sample"]));
+        assert!(
+            failure["exc"]
+                .as_str()
+                .unwrap()
+                .contains("RuntimeError: reload")
+        );
+        assert_eq!(
+            ask(json!({"id": "rollback", "code": "sample.value()"}))["value"],
+            "2"
+        );
+        std::fs::remove_file(source).unwrap();
+        let removed = ask(refresh("removed", &[]));
+        assert!(
+            removed["exc"]
+                .as_str()
+                .unwrap()
+                .contains("Source for sample is missing")
+        );
+        assert_eq!(ask(json!({"id": "retained", "code": "x"}))["value"], "41");
         drop(input);
         assert!(child.wait().unwrap().success());
         std::fs::remove_dir_all(&place).ok();

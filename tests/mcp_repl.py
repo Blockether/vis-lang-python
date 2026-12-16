@@ -7,10 +7,11 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 
-def probe(client, project):
+def session(client):
     ids = itertools.count(1)
 
     def send(**fields):
@@ -39,6 +40,11 @@ def probe(client, project):
     )
     send(method="notifications/initialized")
     assert any(t["name"] == "py3" for t in call("tools/list")["tools"])
+    return run
+
+
+def probe(client, peer, project):
+    run, run_peer = session(client), session(peer)
     fixtures = Path(__file__).parent / "fixtures" / "parity.json"
     run("assert (await py.repl_status())['state'] == 'stopped'")
     run("assert (await py.repl_eval('1 + 1'))['value'] == '2'")
@@ -109,8 +115,13 @@ assert r['failed'] == 1 and not r['is_passed'] and r['failures'], r
 sample.write_text('def test_sample(): assert True')
 r = await py.run_tests(paths=[str(sample)], coverage=True)
 assert r['is_passed'] and r['passed'] == 1 and r['coverage'], r
+other = Path('test_other.py')
+other.write_text('def test_other(): assert False')
+r = await py.run_tests(affected=True)
+assert r['passed'] == 1 and r['failed'] == 1 and 'load dependencies dynamically' in r['text'], r
+other.unlink()
 sample.unlink()
-print('pytest failure, pass and coverage')""")
+print('pytest failure, pass, coverage and affected fallback')""")
     reports = Path(os.environ["VIS_HOME"]) / "extension-state"
     previous = set(reports.rglob("syntax-*.txt"))
     run("""from pathlib import Path
@@ -129,6 +140,32 @@ edited.write_text('x = *')""")
 assert s['is_running'] and s['state'] == 'ready' and s['directory'].endswith({project.name!r}), s
 await py.repl_eval('kept = 40')
 print(s['directory'])""")
+    run("""from pathlib import Path
+refresh_sample = Path('refresh_sample.py')
+refresh_sample.write_text('def answer(): return 1\\n')
+untracked = Path('untracked.txt')
+untracked.touch()
+snapshot = await py.affected()
+assert snapshot['complete'] and snapshot['revision'], snapshot
+assert {'refresh_sample.py', 'old_name.txt', 'new_name.txt', 'untracked.txt'} <= set(snapshot['paths']), snapshot
+await py.repl_eval('import refresh_sample')""")
+    run_peer("""assert (await py.repl_eval('import refresh_sample\\nrefresh_sample.answer()'))['value'] == '1'
+assert 'kept' in (await py.repl_eval('kept'))['error']
+assert 'refresh_sample.py' in (await py.affected())['paths']""")
+    run("""refresh_sample.write_text('def answer(): return 2\\n')
+refreshed = await py.repl_refresh()
+assert not refreshed.get('error') and 'Reloaded refresh_sample' in refreshed['output'], refreshed
+assert (await py.repl_eval('(kept, refresh_sample.answer())'))['value'] == '(40, 2)'
+""")
+    run_peer("""assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '1'
+assert not (await py.repl_refresh()).get('error')
+assert (await py.repl_eval('refresh_sample.answer()'))['value'] == '2'
+assert 'kept' in (await py.repl_eval('kept'))['error']""")
+    run("""refresh_sample.unlink()
+refused = await py.repl_refresh()
+assert 'missing' in refused['error'], refused
+assert (await py.repl_eval('kept'))['value'] == '40'
+print('gateway snapshot and in-place Python refresh')""")
     run("""import statistics, time
 assert (await py.repl_start(cwd='.'))['is_running']
 try:
@@ -168,10 +205,45 @@ else:
 print('interrupted, kept state, stopped')""")
 
 
+@contextmanager
+def client_at(directory, db):
+    with subprocess.Popen(
+        ["vis-agent", "mcp", "serve", "--db", str(db)],
+        cwd=directory,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    ) as process:
+        timeout = threading.Timer(120, process.kill)
+        timeout.start()
+        try:
+            yield process
+        finally:
+            if process.stdin is not None:
+                process.stdin.close()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            timeout.cancel()
+
+
 if __name__ == "__main__":
     db = Path(os.environ["VIS_HOME"]).resolve() / "probe.db"
     with tempfile.TemporaryDirectory(prefix="python worker ") as directory:
-        (Path(directory) / "pyproject.toml").touch()
+        root = Path(directory)
+        (root / "pyproject.toml").touch()
+        (root / "old_name.txt").write_text("rename me")
+        (root / "refresh_sample.py").write_text("def answer(): return 0\n")
+
+        def git(*args):
+            subprocess.run(["git", "-C", directory, *args], check=True)
+
+        git("init", "-q")
+        git("add", "--", "pyproject.toml", "old_name.txt", "refresh_sample.py")
+        git("-c", "user.name=Vis Test", "-c", "user.email=test@example.com", "commit", "-qm", "fixture")
+        git("mv", "old_name.txt", "new_name.txt")
         name = "ruff.exe" if os.name == "nt" else "ruff"
         dest = Path(directory) / ".venv" / ("Scripts" if os.name == "nt" else "bin")
         env = Path(directory) / ".venv"
@@ -185,23 +257,5 @@ if __name__ == "__main__":
         if not executable:
             raise SystemExit("Install ruff on PATH for the parity checks.")
         shutil.copy2(executable, dest / name)
-        with subprocess.Popen(
-            ["vis-agent", "mcp", "serve", "--db", str(db)],
-            cwd=directory,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-        ) as process:
-            timeout = threading.Timer(120, process.kill)
-            timeout.start()
-            try:
-                probe(process, Path(directory))
-            finally:
-                if process.stdin is not None:
-                    process.stdin.close()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                timeout.cancel()
+        with client_at(directory, db) as client, client_at(directory, db) as peer:
+            probe(client, peer, root)
