@@ -25,8 +25,8 @@ Results keep their fields and provide a printable `text` summary.
 
 `py.affected()` reports the gateway's dirty paths relative to the session root,
 including untracked files, deletions and both sides of renames. It returns a
-revision, sequence and `complete` flag. `py.watch_changes(since=revision,
-wait_ms=1000)` waits for changes since a snapshot. A timeout keeps the revision.
+revision, sequence and `complete` flag. `py.watch_changes(revision=revision,
+timeout=1)` waits up to `timeout` seconds for changes since a snapshot. A timeout keeps the revision.
 
 `py.run_tests(affected=True)` follows imports through simple local modules to
 pytest files in the root or `tests/`. The summary lists selected files or says

@@ -5,6 +5,7 @@
 //! so the declaration cannot drift from what the tool reads.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -30,7 +31,27 @@ const STOP_DOC: &str = "Stop this directory's interpreter and discard its global
 const EVAL_DOC: &str = "Evaluate code in the live interpreter, keeping globals between calls.\n\nThe value of a trailing expression comes back as its repr. The result also carries anything the code printed. Output includes loaded modules whose paths changed before evaluation. Start the REPL first.";
 
 /// How long an eval waits for its answer by default.
-pub const DEFAULT_EVAL_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_EVAL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest `watch_changes` waits, in seconds.
+const MAX_WATCH_SECONDS: f64 = 30.0;
+
+/// A positive, finite wait in seconds, or the default.
+///
+/// # Errors
+/// The value is not a positive finite number of seconds, or exceeds `max`.
+fn seconds(given: Option<f64>, default: Duration, max: Option<f64>) -> Result<Duration, Error> {
+    let Some(value) = given else {
+        return Ok(default);
+    };
+    if !value.is_finite() || value <= 0.0 || max.is_some_and(|max| value > max) {
+        let bound = max.map_or(String::new(), |max| format!(" up to {max}"));
+        return Err(errors::arguments(format!(
+            "timeout must be a positive number of seconds{bound}"
+        )));
+    }
+    Ok(Duration::from_secs_f64(value))
+}
 
 /// The directory a call reads relative names from.
 ///
@@ -335,9 +356,9 @@ struct AffectedArgs {}
 #[serde(deny_unknown_fields)]
 struct WatchArgs {
     /// Revision from a previous snapshot.
-    since: String,
-    /// Maximum wait in milliseconds (up to 30000).
-    wait_ms: u32,
+    revision: String,
+    /// Seconds to wait, up to 30.
+    timeout: f64,
 }
 
 /// Wait for a checkout change, without sharing REPL state.
@@ -355,7 +376,8 @@ impl Tool for WatchTool {
     fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
             let args: WatchArgs = vis_extension::decode_args(given)?;
-            let snapshot = vis_lang::wait_for_changes(cx, &args.since, args.wait_ms).await?;
+            let timeout = seconds(Some(args.timeout), Duration::ZERO, Some(MAX_WATCH_SECONDS))?;
+            let snapshot = vis_lang::wait_for_changes(cx, &args.revision, timeout).await?;
             vis_extension::encode_result(snapshot)
         })
     }
@@ -593,6 +615,7 @@ impl Tool for ReplStopTool {
 }
 
 #[derive(Debug, Default, Deserialize, ExtensionArgs)]
+#[serde(deny_unknown_fields)]
 struct RefreshArgs {
     /// Project directory the interpreter runs in.
     #[serde(default)]
@@ -600,9 +623,9 @@ struct RefreshArgs {
     /// Loaded module names in dependency order. Empty uses the gateway snapshot.
     #[serde(default)]
     modules: OneOrMany,
-    /// Milliseconds to wait for the answer.
+    /// Seconds to wait for the answer.
     #[serde(default)]
-    timeout_ms: Option<u64>,
+    timeout: Option<f64>,
 }
 
 /// Reload project modules without replacing the live interpreter.
@@ -620,7 +643,7 @@ impl Tool for ReplRefreshTool {
     fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
             let args: RefreshArgs = vis_extension::decode_args(given)?;
-            let timeout = args.timeout_ms.unwrap_or(DEFAULT_EVAL_TIMEOUT_MS);
+            let timeout = seconds(args.timeout, DEFAULT_EVAL_TIMEOUT, None)?;
             let result = repl::refresh(cx, &args.cwd, &args.modules.0, timeout).await?;
             vis_extension::encode_result(result).map(vis_lang::present)
         })
@@ -637,6 +660,7 @@ impl Tool for ReplRefreshTool {
 }
 
 #[derive(Debug, Default, Deserialize, ExtensionArgs)]
+#[serde(deny_unknown_fields)]
 struct EvalArgs {
     /// Python source to evaluate.
     #[serde(default, alias = "source")]
@@ -644,9 +668,9 @@ struct EvalArgs {
     /// Project directory the interpreter runs in.
     #[serde(default)]
     cwd: String,
-    /// Milliseconds to wait for the answer.
+    /// Seconds to wait for the answer.
     #[serde(default)]
-    timeout_ms: Option<u64>,
+    timeout: Option<f64>,
 }
 
 /// Evaluate code in the live interpreter, keeping globals between calls.
@@ -664,7 +688,7 @@ impl Tool for ReplEvalTool {
     fn call<'a>(&'a self, cx: &'a CallContext, given: Value) -> HandlerFuture<'a> {
         Box::pin(async move {
             let args: EvalArgs = vis_extension::decode_args(given)?;
-            let timeout = args.timeout_ms.unwrap_or(DEFAULT_EVAL_TIMEOUT_MS);
+            let timeout = seconds(args.timeout, DEFAULT_EVAL_TIMEOUT, None)?;
             let result: ReplResult = repl::eval(cx, &args.cwd, &args.code, timeout).await?;
             vis_extension::encode_result(result).map(vis_lang::present)
         })
@@ -683,6 +707,34 @@ impl Tool for ReplEvalTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waits_take_seconds_named_timeout() {
+        let eval: EvalArgs = serde_json::from_value(json!({"code": "1", "timeout": 0.5})).unwrap();
+        assert_eq!(eval.timeout, Some(0.5));
+        let refresh: RefreshArgs = serde_json::from_value(json!({"timeout": 2})).unwrap();
+        assert_eq!(refresh.timeout, Some(2.0));
+        let watch: WatchArgs =
+            serde_json::from_value(json!({"revision": "r", "timeout": 1.5})).unwrap();
+        assert_eq!((watch.revision.as_str(), watch.timeout), ("r", 1.5));
+        assert!(serde_json::from_value::<EvalArgs>(json!({"timeout_ms": 300})).is_err());
+        assert!(serde_json::from_value::<RefreshArgs>(json!({"timeout_ms": 300})).is_err());
+        assert!(
+            serde_json::from_value::<WatchArgs>(json!({"since": "r", "wait_ms": 500})).is_err()
+        );
+        assert_eq!(
+            seconds(Some(0.25), DEFAULT_EVAL_TIMEOUT, None).unwrap(),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            seconds(None, DEFAULT_EVAL_TIMEOUT, None).unwrap(),
+            DEFAULT_EVAL_TIMEOUT
+        );
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(seconds(Some(bad), DEFAULT_EVAL_TIMEOUT, None).is_err());
+        }
+        assert!(seconds(Some(31.0), Duration::ZERO, Some(MAX_WATCH_SECONDS)).is_err());
+    }
 
     #[test]
     fn affected_tests_cannot_be_narrowed_by_path_or_keyword() {

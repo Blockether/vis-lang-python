@@ -573,16 +573,16 @@ pub async fn stop(cx: &CallContext, cwd: &str) -> Result<ReplSession, Error> {
 /// Evaluate `code` in the live interpreter, keeping globals between calls.
 ///
 /// # Errors
-/// No interpreter runs in that directory, the eval passed `timeout_ms`, or the
+/// No interpreter runs in that directory, the eval passed `timeout`, or the
 /// host refused a step.
 pub async fn eval(
     cx: &CallContext,
     cwd: &str,
     code: &str,
-    timeout_ms: u64,
+    timeout: Duration,
 ) -> Result<ReplResult, Error> {
     let dir = directory(cx, cwd).await?;
-    run_request(cx, &dir, code, json!({"code": code}), timeout_ms).await
+    run_request(cx, &dir, code, json!({"code": code}), timeout).await
 }
 
 /// Reload loaded Python source modules without replacing the interpreter.
@@ -594,7 +594,7 @@ pub async fn refresh(
     cx: &CallContext,
     cwd: &str,
     modules: &[String],
-    timeout_ms: u64,
+    timeout: Duration,
 ) -> Result<ReplResult, Error> {
     let dir = directory(cx, cwd).await?;
     let root = cx
@@ -602,7 +602,7 @@ pub async fn refresh(
         .await?
         .ok_or_else(|| errors::failed("the session has no working directory"))?;
     let request = json!({"op": "refresh", "root": root, "modules": modules});
-    run_request(cx, &dir, "", request, timeout_ms).await
+    run_request(cx, &dir, "", request, timeout).await
 }
 
 async fn run_request(
@@ -610,7 +610,7 @@ async fn run_request(
     dir: &Path,
     code: &str,
     mut request: Value,
-    timeout_ms: u64,
+    timeout: Duration,
 ) -> Result<ReplResult, Error> {
     let mut lease = Lease::take(dir, "busy").map_err(|_| errors::failed(BUSY))?;
     let session = lease.session.as_mut().ok_or_else(gone)?;
@@ -674,7 +674,7 @@ async fn run_request(
     };
     request["id"] = json!(session.next_id());
     let began = Instant::now();
-    let limit = Duration::from_millis(timeout_ms.max(1));
+    let limit = timeout.max(Duration::from_millis(1));
     let mut answer = session.talk(cx, &request, limit).await;
     // Only the compile step sets syntax. A runtime SyntaxError must never replay code.
     let mut accepted = None;
@@ -700,7 +700,7 @@ async fn run_request(
     let answer = match answer {
         Ok(Some(answer)) => answer,
         Ok(None) => {
-            let said = format!("Python {label} timed out after {timeout_ms}ms");
+            let said = format!("Python {label} timed out after {}s", limit.as_secs_f64());
             let stopped = session.interrupt(cx).await;
             let pong = if stopped {
                 let id = session.next_id();

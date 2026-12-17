@@ -75,7 +75,7 @@ def test_aba():
 before = await py.affected()
 r = await py.run_tests(paths=[str(aba)])
 assert r['passed'] == 1 and not r['is_passed'] and 'changed during' in r['text'], r
-changes = await py.watch_changes(since=before['revision'], wait_ms=500)
+changes = await py.watch_changes(revision=before['revision'], timeout=0.5)
 assert changes['complete'] and 'refresh_sample.py' in changes['paths'], changes
 assert changes['sequence'] > before['sequence'] and changes['revision'] != before['revision'], changes
 aba.unlink()
@@ -266,7 +266,7 @@ assert r['error'] and not r['repairs'], r
 r = await py.repl_eval('raise SyntaxError("boom")')
 assert 'boom' in r['error'] and not r['repairs'], r
 print('repair and parse refusal')""")
-    run("""r = await py.repl_eval('while True: pass', timeout_ms=300)
+    run("""r = await py.repl_eval('while True: pass', timeout=0.3)
 assert 'timed out' in r['error'], r
 assert (await py.repl_eval('kept'))['value'] == '40'
 s = await py.repl_stop()

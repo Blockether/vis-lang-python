@@ -629,12 +629,12 @@
             },
             {
               "default": null,
-              "doc": "Milliseconds to wait for the answer.",
-              "name": "timeout_ms",
+              "doc": "Seconds to wait for the answer.",
+              "name": "timeout",
               "required": false,
               "type": [
-                "integer",
-                "null"
+                "null",
+                "number"
               ]
             }
           ],
@@ -725,12 +725,12 @@
             },
             {
               "default": null,
-              "doc": "Milliseconds to wait for the answer.",
-              "name": "timeout_ms",
+              "doc": "Seconds to wait for the answer.",
+              "name": "timeout",
               "required": false,
               "type": [
-                "integer",
-                "null"
+                "null",
+                "number"
               ]
             }
           ],
@@ -1148,15 +1148,15 @@
           "parameters": [
             {
               "doc": "Revision from a previous snapshot.",
-              "name": "since",
+              "name": "revision",
               "required": true,
               "type": "string"
             },
             {
-              "doc": "Maximum wait in milliseconds (up to 30000).",
-              "name": "wait_ms",
+              "doc": "Seconds to wait, up to 30.",
+              "name": "timeout",
               "required": true,
-              "type": "integer"
+              "type": "number"
             }
           ],
           "result": {
