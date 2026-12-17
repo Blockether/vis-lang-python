@@ -180,10 +180,11 @@ pub fn check_stdin_argv(ruff: &str, name: &str) -> Vec<String> {
     argv
 }
 
-/// The ruff to run for `root`: the project's first, then this worker's.
+/// The ruff to run for `root`: the project's, then the one on `PATH`, else one
+/// installed into the project's interpreter.
 ///
 /// # Errors
-/// No ruff is installed anywhere the worker can see, or the host refused a probe.
+/// ruff is missing and could not be installed, or the host refused a probe.
 pub async fn path(cx: &CallContext, root: &Path) -> Result<String, Error> {
     let names = [
         ".venv/bin/ruff",
@@ -200,9 +201,20 @@ pub async fn path(cx: &CallContext, root: &Path) -> Result<String, Error> {
     if let Some(found) = shell::which(cx, "ruff").await? {
         return Ok(found);
     }
-    Err(errors::missing(format!(
-        "ruff is not installed. {INSTALL_HINT}"
-    )))
+    let python = crate::interpreter::command(cx, root).await?;
+    crate::provision::ensure(cx, root, &python, "ruff", "ruff").await?;
+    let argv = python.iter().cloned().chain([
+        "-c".to_owned(),
+        "from ruff.__main__ import find_ruff_bin; print(find_ruff_bin())".to_owned(),
+    ]);
+    let done = vis_lang::run(cx, argv)
+        .cwd(root)
+        .timeout(RUFF_TIMEOUT)
+        .await?;
+    shell::first_line(&done.out)
+        .filter(|_| done.is_ok())
+        .map(str::to_owned)
+        .ok_or_else(|| errors::missing(format!("ruff is not installed. {INSTALL_HINT}")))
 }
 
 /// `source` as ruff would format it.

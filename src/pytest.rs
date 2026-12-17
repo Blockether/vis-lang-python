@@ -170,6 +170,11 @@ pub async fn run(
     measured: bool,
 ) -> Result<TestResult, Error> {
     let python = interpreter::command(cx, options.root).await?;
+    crate::provision::ensure(cx, options.root, &python, "pytest", "pytest").await?;
+    if measured {
+        // A failed coverage install still runs the tests and says why.
+        let _ = crate::provision::ensure(cx, options.root, &python, "coverage", "coverage").await;
+    }
     let workspace = workspace(cx.temp_dir().await?)?;
     let result = run_in(cx, &python, options, &workspace, measured).await;
     let _ = std::fs::remove_dir_all(&workspace);
