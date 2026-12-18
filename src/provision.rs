@@ -24,6 +24,11 @@ const FACTS: &str = "import sys, importlib.util as u\nprint(sys.executable)\npri
 /// Python knows them on every system: `.venv/bin`, `~/.local/bin`,
 /// `~/Library/Python/3.x/bin` or `%APPDATA%\\Python\\Python3xx\\Scripts`.
 const SCRIPTS: &str = "import os, sysconfig as s\nprint(s.get_path('scripts'))\nuser = getattr(s, 'get_preferred_scheme', lambda _: os.name + '_user')('user')\nprint(s.get_path('scripts', user))";
+/// Creates only the first missing folder of the user base, such as
+/// `~/Library/Python` or `~/.local`. The jail lets a command create a granted
+/// folder that does not exist yet, but nothing inside it; the next command
+/// then gets the whole folder.
+const USER_BASE: &str = "import os, site\np = site.getuserbase()\nwhile not os.path.isdir(os.path.dirname(p)):\n    p = os.path.dirname(p)\nos.makedirs(p, exist_ok=True)";
 /// Exits 0 when the module named in argv[1] can be imported.
 const HAS: &str = "import sys, importlib.util as u\nsys.exit(u.find_spec(sys.argv[1]) is None)";
 
@@ -86,10 +91,11 @@ pub fn install_steps(env: &Env, uv: Option<&str>, package: &str) -> Vec<Vec<Stri
     ];
     let mut words = user.to_vec();
     words.push(package);
+    let base = row(&[exe, "-c", USER_BASE]);
     if env.has_pip {
-        vec![row(&words)]
+        vec![base, row(&words)]
     } else {
-        vec![row(&[exe, "-m", "ensurepip", "--user"]), row(&words)]
+        vec![base, row(&[exe, "-m", "ensurepip", "--user"]), row(&words)]
     }
 }
 
@@ -303,10 +309,15 @@ mod tests {
 
     #[test]
     fn a_system_python_installs_into_the_user_site() {
+        // E2E report: in the jail, pip could create ~/Library/Python but not
+        // ~/Library/Python/3.14, so the user base is made in its own step first.
         let steps = install_steps(&env(false, true), Some("/bin/uv"), "pytest");
-        assert_eq!(steps.len(), 1);
-        assert!(steps[0].contains(&"--user".to_owned()));
-        assert!(steps[0].contains(&"--break-system-packages".to_owned()));
-        assert_eq!(steps[0].last().unwrap(), "pytest");
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0][..2], ["/p/.venv/bin/python", "-c"]);
+        assert!(steps[0][2].contains("getuserbase"));
+        assert!(steps[1].contains(&"--user".to_owned()));
+        assert!(steps[1].contains(&"--break-system-packages".to_owned()));
+        assert_eq!(steps[1].last().unwrap(), "pytest");
+        assert_eq!(install_steps(&env(false, false), None, "ruff").len(), 3);
     }
 }
