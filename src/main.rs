@@ -39,6 +39,10 @@ fn metadata() -> Value {
                 "path": "~/Library/Python",
                 "mode": "read_write",
                 "reason": "Install ruff, pytest or coverage into the macOS user site of a system Python."
+            }, {
+                "path": "~/AppData/Roaming/Python",
+                "mode": "read_write",
+                "reason": "Install ruff, pytest or coverage into the Windows user site of a system Python."
             }],
             "env": [
                 "UV_CACHE_DIR",

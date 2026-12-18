@@ -127,6 +127,10 @@ pub fn system_candidates(path: &OsStr) -> Vec<PathBuf> {
     for extra in EXTRA_DIRECTORIES {
         directories.push(PathBuf::from(extra));
     }
+    #[cfg(windows)]
+    for root in windows_roots() {
+        directories.extend(install_dirs(&root));
+    }
     if let Ok(versions) = std::fs::read_dir("/Library/Frameworks/Python.framework/Versions") {
         let mut bins: Vec<PathBuf> = versions
             .filter_map(Result::ok)
@@ -147,6 +151,41 @@ pub fn system_candidates(path: &OsStr) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// Where the python.org installer puts Python on Windows: all users first,
+/// since a Windows jail runs only those, then the current user.
+#[cfg(windows)]
+fn windows_roots() -> Vec<PathBuf> {
+    let program_files = std::env::var_os("ProgramFiles")
+        .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from);
+    let mut roots = vec![program_files];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Programs").join("Python"));
+    }
+    roots
+}
+
+/// The `Python3NN` folders in `root`, newest first.
+#[cfg_attr(
+    all(not(windows), not(test)),
+    expect(dead_code, reason = "only Windows has this install layout")
+)]
+fn install_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    let minor = name.strip_prefix("python3")?.parse().ok()?;
+                    Some((minor, entry.path()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    found.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    found.into_iter().map(|(_, path)| path).collect()
 }
 
 /// `python3`, `python3.exe` and every `python3.N` in `directory`, newest first.
@@ -289,6 +328,11 @@ pub async fn system_python(
     let path = std::env::var_os("PATH").unwrap_or_default();
     let probe = format!("import sys; sys.exit(sys.version_info < (3, {OLDEST_MINOR}))");
     for candidate in system_candidates(&path) {
+        // Windows has no interpreter links to resolve, and a verbatim path
+        // or a denied final-path query in the jail would only get in the way.
+        #[cfg(windows)]
+        let real = candidate;
+        #[cfg(not(windows))]
         let real = std::fs::canonicalize(&candidate).unwrap_or(candidate);
         let call = vis_lang::run(
             cx,
@@ -328,6 +372,19 @@ mod tests {
             is_uv,
             uv: uv.then(|| "/usr/bin/uv".to_owned()),
         }
+    }
+
+    // User report: on Windows py.run_tests said "Python 3.12 or newer is
+    // required" with Python 3.13 installed in Program Files.
+    #[test]
+    fn windows_installs_are_found_newest_first() {
+        let root = std::env::temp_dir().join(format!("lp-win-py-{}", std::process::id()));
+        for name in ["Python312", "Python313", "Python27", "Notes"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        let found = install_dirs(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, [root.join("Python313"), root.join("Python312")]);
     }
 
     #[test]

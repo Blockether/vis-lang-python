@@ -1245,6 +1245,11 @@
         "mode": "read_write",
         "path": "~/Library/Python",
         "reason": "Install ruff, pytest or coverage into the macOS user site of a system Python."
+      },
+      {
+        "mode": "read_write",
+        "path": "~/AppData/Roaming/Python",
+        "reason": "Install ruff, pytest or coverage into the Windows user site of a system Python."
       }
     ]
   },

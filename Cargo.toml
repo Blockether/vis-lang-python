@@ -16,8 +16,8 @@ name = "vis-lang-python"
 path = "src/main.rs"
 
 [dependencies]
-vis-extension = { git = "https://github.com/Blockether/vis", rev = "b5187bb33ec6f80f86b137086ffddcfcbfe88700" }
-vis-lang = { git = "https://github.com/Blockether/vis", rev = "b5187bb33ec6f80f86b137086ffddcfcbfe88700", features = ["manifest"] }
+vis-extension = { git = "https://github.com/Blockether/vis", rev = "5dad2db78ef9c1d152624a852e85d68e483c3600" }
+vis-lang = { git = "https://github.com/Blockether/vis", rev = "5dad2db78ef9c1d152624a852e85d68e483c3600", features = ["manifest"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 quick-xml = "0.38"

@@ -27,8 +27,9 @@ const SCRIPTS: &str = "import os, sysconfig as s\nprint(s.get_path('scripts'))\n
 /// Creates only the first missing folder of the user base, such as
 /// `~/Library/Python` or `~/.local`. The jail lets a command create a granted
 /// folder that does not exist yet, but nothing inside it; the next command
-/// then gets the whole folder.
-const USER_BASE: &str = "import os, site\np = site.getuserbase()\nwhile not os.path.isdir(os.path.dirname(p)):\n    p = os.path.dirname(p)\nos.makedirs(p, exist_ok=True)";
+/// then gets the whole folder. A jail may hide the parents, so the walk stops
+/// at the root and a refused folder is left for pip to report.
+const USER_BASE: &str = "import os, site\np = site.getuserbase()\nwhile not os.path.isdir(p):\n    parent = os.path.dirname(p)\n    if parent == p or os.path.isdir(parent):\n        break\n    p = parent\ntry:\n    os.makedirs(p, exist_ok=True)\nexcept OSError:\n    pass";
 /// Exits 0 when the module named in argv[1] can be imported.
 const HAS: &str = "import sys, importlib.util as u\nsys.exit(u.find_spec(sys.argv[1]) is None)";
 
@@ -163,6 +164,8 @@ pub fn offline(output: &str) -> bool {
         "Network is unreachable",
         "Failed to establish a new connection",
         "failed to lookup address information",
+        "NameResolutionError",
+        "getaddrinfo failed",
     ]
     .iter()
     .any(|marker| output.contains(marker))
@@ -293,9 +296,43 @@ mod tests {
             "WARNING: Retrying ... NewConnectionError(... [Errno -2] Name or service not known')"
         ));
         assert!(offline("error: failed to lookup address information"));
+        // Windows report: the jail resolves no host either.
+        assert!(offline(
+            "Failed to resolve 'pypi.org' ([Errno 11001] getaddrinfo failed)"
+        ));
         assert!(!offline(
             "ERROR: No matching distribution found for ruff==99"
         ));
+    }
+
+    // User report: on Windows py.check hung: in the jail no parent of the user
+    // base looked like a folder, and the walk never left the drive root.
+    #[test]
+    fn the_user_base_step_ends_when_no_parent_is_visible() {
+        let Some(python) = ["python3", "python"].into_iter().find(|name| {
+            std::process::Command::new(name)
+                .arg("-V")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        }) else {
+            return;
+        };
+        let hidden = format!(
+            "import os, site\nsite.getuserbase = lambda: os.path.abspath(os.path.join(os.sep, 'nowhere', 'base'))\nos.path.isdir = lambda _: False\nos.makedirs = lambda *a, **k: (_ for _ in ()).throw(PermissionError())\n{USER_BASE}"
+        );
+        let mut child = std::process::Command::new(python)
+            .args(["-c", &hidden])
+            .spawn()
+            .unwrap();
+        for _ in 0..100 {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        panic!("the user base step did not end");
     }
 
     #[test]

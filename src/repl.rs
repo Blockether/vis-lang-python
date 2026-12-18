@@ -147,11 +147,14 @@ async fn directory(cx: &CallContext, cwd: &str) -> Result<PathBuf, Error> {
         .session_root()
         .await?
         .ok_or_else(|| errors::failed("the session has no working directory"))?;
-    let root = root.canonicalize()?;
+    let root = vis_lang::real_path(&root)?;
     if cwd.trim().is_empty() {
         return Ok(crate::project::recognized(&root).unwrap_or(root));
     }
-    Ok(crate::project::absolute(cwd.trim(), &root).canonicalize()?)
+    Ok(vis_lang::real_path(&crate::project::absolute(
+        cwd.trim(),
+        &root,
+    ))?)
 }
 
 /// The id of the REPL of `dir`, stable for the directory.
@@ -338,7 +341,7 @@ fn session_of(dir: &Path, session: Option<&Session>, state: &str, detail: &str) 
 
 /// Start once on the first relevant block. This path never runs an installer.
 pub(crate) async fn warm(cx: &CallContext, dir: &Path) -> Result<(), Error> {
-    let dir = dir.canonicalize()?;
+    let dir = vis_lang::real_path(dir)?;
     if !WARMED.with(|seen| seen.borrow_mut().insert(id_of(&dir))) {
         return Ok(());
     }

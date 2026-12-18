@@ -75,8 +75,12 @@ fn root_of(workspace: &Path, cwd: &str, paths: &[String]) -> PathBuf {
 
 /// Every Python file under `paths`, or an error naming the empty answer.
 fn python_files(root: &Path, paths: &[String]) -> Result<Vec<PathBuf>, Error> {
-    let files = project::python_files(root, paths)
-        .map_err(|error| errors::failed(format!("the paths cannot be read: {error}")))?;
+    let files = project::python_files(root, paths).map_err(|error| {
+        errors::failed(format!(
+            "the paths {paths:?} under {} cannot be read: {error}",
+            root.display()
+        ))
+    })?;
     if files.is_empty() {
         return Err(errors::arguments("no Python file in the given paths"));
     }
