@@ -12,7 +12,7 @@ pub const PROMPT: &str = "Python tools, not shell (signatures: doc(name)):
 - Refresh loaded source in place -> py.repl_refresh; existing imports and instances may need rebinding
 - End REPL -> py.repl_stop; confirm before discarding globals";
 
-use vis_extension::{CallContext, PromptFacts};
+use vis_extension::{CallContext, ContextFacts};
 
 fn filename(session: &str) -> Option<String> {
     (!session.is_empty()
@@ -74,14 +74,19 @@ pub(crate) async fn save(
     Ok(())
 }
 
-pub async fn report(cx: &CallContext, facts: PromptFacts) -> vis_extension::Result<String> {
+pub async fn report(
+    cx: &CallContext,
+    facts: ContextFacts,
+) -> vis_extension::Result<Option<String>> {
     let Some(name) = filename(&facts.session_id) else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let Ok(dir) = cx.state_dir().await else {
-        return Ok(String::new());
+        return Ok(None);
     };
-    Ok(std::fs::read_to_string(dir.join(name)).unwrap_or_default())
+    Ok(std::fs::read_to_string(dir.join(name))
+        .ok()
+        .filter(|text| !text.trim().is_empty()))
 }
 
 #[cfg(test)]

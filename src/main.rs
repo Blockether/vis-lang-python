@@ -66,7 +66,7 @@ fn metadata() -> Value {
 fn extension() -> Extension {
     Extension::new()
         .prompt(prompt::PROMPT)
-        .prompt_callback(|cx, facts| Box::pin(prompt::report(cx, facts)))
+        .context(|cx, facts| Box::pin(prompt::report(cx, facts)))
         .tool(FormatTool)
         .tool(CheckTool)
         .tool(RunTestsTool)

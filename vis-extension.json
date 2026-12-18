@@ -306,6 +306,9 @@
   },
   "alias": "py",
   "category": "tools",
+  "context": {
+    "handler": "context"
+  },
   "contract_version": 2,
   "description": "Python tools: ruff formatting and lint, pytest runs and a managed project REPL.",
   "groups": [
@@ -1253,9 +1256,7 @@
       }
     ]
   },
-  "prompt": {
-    "handler": "prompt"
-  },
+  "prompt": "Python tools, not shell (signatures: doc(name)):\n- Format -> py.format (paths write by default; dry=True previews; source stays in memory)\n- Lint and check types -> py.check\n- Test without REPL -> py.run_tests (coverage=True: gaps per file, raw JSON via py.read_coverage(report); affected=True: full discovery when dependencies are uncertain)\n- Changed paths -> py.affected(); wait from a revision -> py.watch_changes(revision, timeout)\n- Start with project dependencies -> py.repl_start (install failures in detail)\n- Find a live REPL -> py.repl_status (it persists between calls)\n- Evaluate with project packages -> py.repl_eval (not sandbox Python); call py.repl_start if stopped\n- Refresh loaded source in place -> py.repl_refresh; existing imports and instances may need rebinding\n- End REPL -> py.repl_stop; confirm before discarding globals",
   "settings": [
     {
       "default": false,
