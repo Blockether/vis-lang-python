@@ -202,6 +202,12 @@ pub async fn path(cx: &CallContext, root: &Path) -> Result<String, Error> {
         return Ok(found);
     }
     let python = crate::interpreter::command(cx, root).await?;
+    // A pip --user install lands in a folder that PATH often lacks.
+    if let Some(found) =
+        crate::provision::script_in(&crate::provision::scripts(cx, root, &python).await?, "ruff")
+    {
+        return Ok(found);
+    }
     crate::provision::ensure(cx, root, &python, "ruff", "ruff").await?;
     let argv = python.iter().cloned().chain([
         "-c".to_owned(),

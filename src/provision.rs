@@ -5,7 +5,10 @@
 //! virtualenv, the uv or Poetry environment, or the user site of a system
 //! Python. uv installs when it is on `PATH`, else pip.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use vis_extension::{CallContext, Error};
 
@@ -17,6 +20,10 @@ pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(600);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// Prints the interpreter, whether it runs in a virtualenv, and whether it has pip.
 const FACTS: &str = "import sys, importlib.util as u\nprint(sys.executable)\nprint(sys.prefix != sys.base_prefix)\nprint(u.find_spec('pip') is not None)";
+/// Prints the scripts folders of the interpreter and of its user site, one per line.
+/// Python knows them on every system: `.venv/bin`, `~/.local/bin`,
+/// `~/Library/Python/3.x/bin` or `%APPDATA%\\Python\\Python3xx\\Scripts`.
+const SCRIPTS: &str = "import os, sysconfig as s\nprint(s.get_path('scripts'))\nuser = getattr(s, 'get_preferred_scheme', lambda _: os.name + '_user')('user')\nprint(s.get_path('scripts', user))";
 /// Exits 0 when the module named in argv[1] can be imported.
 const HAS: &str = "import sys, importlib.util as u\nsys.exit(u.find_spec(sys.argv[1]) is None)";
 
@@ -86,6 +93,60 @@ pub fn install_steps(env: &Env, uv: Option<&str>, package: &str) -> Vec<Vec<Stri
     }
 }
 
+/// The first program called `name` in `dirs`, with `.exe` on Windows.
+#[must_use]
+pub fn script_in(dirs: &[PathBuf], name: &str) -> Option<String> {
+    let names = [name.to_owned(), format!("{name}.exe")];
+    dirs.iter()
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .find(|path| path.is_file())
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+/// The scripts folders that `python` installs programs into.
+///
+/// # Errors
+/// The host refused the probe.
+pub async fn scripts(
+    cx: &CallContext,
+    root: &Path,
+    python: &[String],
+) -> Result<Vec<PathBuf>, Error> {
+    let argv = python
+        .iter()
+        .cloned()
+        .chain(["-c".to_owned(), SCRIPTS.to_owned()]);
+    let done = vis_lang::run(cx, argv)
+        .cwd(root)
+        .timeout(PROBE_TIMEOUT)
+        .await?;
+    if !done.is_ok() {
+        return Ok(Vec::new());
+    }
+    Ok(done
+        .out
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// `name` on the session `PATH`, else in the scripts folders of the project's
+/// interpreter, where pip and uv put it even when `PATH` does not name them.
+///
+/// # Errors
+/// The host refused a probe.
+pub async fn find(cx: &CallContext, root: &Path, name: &str) -> Result<Option<String>, Error> {
+    if let Some(found) = shell::which(cx, name).await? {
+        return Ok(Some(found));
+    }
+    let Ok(python) = crate::interpreter::command(cx, root).await else {
+        return Ok(None);
+    };
+    Ok(script_in(&scripts(cx, root, &python).await?, name))
+}
+
 /// Whether `module` imports under `python`.
 ///
 /// # Errors
@@ -135,7 +196,10 @@ pub async fn ensure(
             errors::tail(done.err.trim(), 500)
         ))
     })?;
-    let uv = shell::which(cx, "uv").await?;
+    let uv = match shell::which(cx, "uv").await? {
+        Some(uv) => Some(uv),
+        None => script_in(&scripts(cx, root, python).await?, "uv"),
+    };
     for step in install_steps(&env, uv.as_deref(), package) {
         let done = vis_lang::run(cx, step)
             .cwd(root)
@@ -169,6 +233,29 @@ mod tests {
             is_venv,
             has_pip,
         }
+    }
+
+    // User report: ruff installed with pip --user was not found, since
+    // ~/Library/Python/3.x/bin is not on PATH on macOS.
+    #[test]
+    fn a_user_script_is_found_outside_path() {
+        let base = std::env::temp_dir().join(format!("vis-scripts-{}", std::process::id()));
+        let (venv, user) = (base.join("venv"), base.join("user"));
+        std::fs::create_dir_all(&venv).unwrap();
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::write(user.join("ruff"), "").unwrap();
+        std::fs::write(user.join("mypy.exe"), "").unwrap();
+        let dirs = [venv, user.clone()];
+        let ruff = script_in(&dirs, "ruff");
+        let mypy = script_in(&dirs, "mypy");
+        let none = script_in(&dirs, "ty");
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(ruff, Some(user.join("ruff").to_string_lossy().into_owned()));
+        assert_eq!(
+            mypy,
+            Some(user.join("mypy.exe").to_string_lossy().into_owned())
+        );
+        assert_eq!(none, None);
     }
 
     #[test]

@@ -189,7 +189,7 @@ async fn select(cx: &CallContext, root: &Path) -> Result<Option<(Checker, String
         let program = match checker.project_program(root) {
             Some(path) => Some(path),
             None if checker.configured(root, &pyproject, &setup_cfg) => {
-                shell::which(cx, checker.name()).await?
+                crate::provision::find(cx, root, checker.name()).await?
             }
             None => None,
         };
