@@ -19,8 +19,9 @@ use crate::{errors, shell};
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The oldest Python the tools support.
 pub const OLDEST_MINOR: u32 = 12;
-/// Directories that launchd does not put on `PATH`.
-const EXTRA_DIRECTORIES: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+/// Directories to search when `PATH` misses them: launchd leaves out Homebrew,
+/// and a jailed worker may get no `PATH` at all.
+const EXTRA_DIRECTORIES: [&str; 3] = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
 
 /// What the project directory offers, before a probe runs.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]

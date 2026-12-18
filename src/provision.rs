@@ -153,6 +153,21 @@ pub async fn find(cx: &CallContext, root: &Path, name: &str) -> Result<Option<St
     Ok(script_in(&scripts(cx, root, &python).await?, name))
 }
 
+/// Whether an install failed because the host has no network: DNS or connect errors.
+#[must_use]
+pub fn offline(output: &str) -> bool {
+    [
+        "Name or service not known",
+        "Temporary failure in name resolution",
+        "nodename nor servname provided",
+        "Network is unreachable",
+        "Failed to establish a new connection",
+        "failed to lookup address information",
+    ]
+    .iter()
+    .any(|marker| output.contains(marker))
+}
+
 /// Whether `module` imports under `python`.
 ///
 /// # Errors
@@ -207,15 +222,22 @@ pub async fn ensure(
         None => script_in(&scripts(cx, root, python).await?, "uv"),
     };
     for step in install_steps(&env, uv.as_deref(), package) {
+        let shown = step.join(" ");
         let done = vis_lang::run(cx, step)
             .cwd(root)
             .timeout(INSTALL_TIMEOUT)
             .await?;
         if !done.is_ok() {
+            let output = format!("{}{}", done.out, done.err);
+            if offline(&output) {
+                return Err(errors::missing(format!(
+                    "{package} is missing, and this jail has no network to download it (Linux without user namespaces runs jailed tools offline). Install it outside Vis: {shown}"
+                )));
+            }
             return Err(errors::failed(format!(
                 "{package} is missing and could not be installed into {}: {}",
                 env.executable,
-                errors::tail(format!("{}{}", done.out, done.err).trim(), 1000)
+                errors::tail(output.trim(), 1000)
             )));
         }
     }
@@ -262,6 +284,18 @@ mod tests {
             Some(user.join("mypy.exe").to_string_lossy().into_owned())
         );
         assert_eq!(none, None);
+    }
+
+    // Ubuntu 24.04 report: a jail without network gave pip's retry log, not a next step.
+    #[test]
+    fn an_offline_install_is_named() {
+        assert!(offline(
+            "WARNING: Retrying ... NewConnectionError(... [Errno -2] Name or service not known')"
+        ));
+        assert!(offline("error: failed to lookup address information"));
+        assert!(!offline(
+            "ERROR: No matching distribution found for ruff==99"
+        ));
     }
 
     #[test]
