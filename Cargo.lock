@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "vis-lang-python"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "quick-xml",
  "serde",
