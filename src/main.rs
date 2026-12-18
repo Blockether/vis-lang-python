@@ -31,6 +31,14 @@ fn metadata() -> Value {
                 "path": "${workspace}",
                 "mode": "read_write",
                 "reason": "Check and repair Python source files."
+            }, {
+                "path": "~/.local",
+                "mode": "read_write",
+                "reason": "Install ruff, pytest or coverage into the user site of a system Python."
+            }, {
+                "path": "~/Library/Python",
+                "mode": "read_write",
+                "reason": "Install ruff, pytest or coverage into the macOS user site of a system Python."
             }],
             "env": [
                 "UV_CACHE_DIR",

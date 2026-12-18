@@ -1235,6 +1235,16 @@
         "mode": "read_write",
         "path": "${workspace}",
         "reason": "Check and repair Python source files."
+      },
+      {
+        "mode": "read_write",
+        "path": "~/.local",
+        "reason": "Install ruff, pytest or coverage into the user site of a system Python."
+      },
+      {
+        "mode": "read_write",
+        "path": "~/Library/Python",
+        "reason": "Install ruff, pytest or coverage into the macOS user site of a system Python."
       }
     ]
   },
